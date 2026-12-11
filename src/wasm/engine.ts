@@ -153,6 +153,35 @@ export class MandarinLexicon {
 }
 
 /**
+ * The German front end's lexicon (sounds, syllables and stress of words and compounds; 2.6 MB),
+ * fetched once when German is chosen. Until it loads, German reads by its spelling rules.
+ */
+export class GermanLexicon {
+  private loading: Promise<void> | null = null;
+  private isLoaded = false;
+
+  get loaded(): boolean {
+    return this.isLoaded;
+  }
+
+  load(url = "/data/german.txt.gz"): Promise<void> {
+    if (this.isLoaded) return Promise.resolve();
+    if (this.loading) return this.loading;
+    this.loading = fetchGzText(url).then(
+      (text) => {
+        call("deLoad", { text });
+        this.isLoaded = true;
+      },
+      (e) => {
+        this.loading = null;
+        throw e;
+      },
+    );
+    return this.loading;
+  }
+}
+
+/**
  * Lyrics → sung syllables through the built-in front ends: pinyin, the Latin-script language
  * (`lang`: English through the page's dictionary, see EnglishG2P, or Turkish), Korean, Russian,
  * and Mandarin once its lexicon is loaded.
@@ -178,8 +207,8 @@ export function finnishPhrases(text: string): Phrase[] {
 }
 
 /**
- * German text → phrases of segments. Its spelling rules are the G2P, so there is no dictionary to
- * load (crates/chimera/src/phonetics/german.rs).
+ * German text → phrases of segments: through its lexicon once loaded (GermanLexicon), its spelling
+ * rules for the words the lexicon can't read and until then (crates/chimera/src/phonetics/german.rs).
  */
 export function germanPhrases(text: string): Phrase[] {
   return call("dePhrases", { text });

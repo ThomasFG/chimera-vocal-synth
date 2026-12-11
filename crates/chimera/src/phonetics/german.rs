@@ -22,14 +22,19 @@
 //! The lax [ʏ] (short ü, "Brücke") is sung as the tense [y] the inventory has; adding [ʏ] to the
 //! inventory is a separate step (it needs its own articulatory targets).
 //!
-//! Missing: a lexicon for the words rules can't get (this is a front end, not a dictionary —
-//! `WORDS` holds the frequent short ones), the vowel of `-er` in `-ern`, and German speech
-//! prosody, which comes with the shared speech work.
+//! Once the page has fetched it, the lexicon ([`super::german_lexicon`]) reads a word first: its
+//! own words, the compounds it writes, and compounds split into its constituents; these rules read
+//! what it can't, and everything until it loads (`word_with`, `to_phrases_with`, `German`).
+//!
+//! Missing: the vowel of `-er` in `-ern`, and German speech prosody, which comes with the shared
+//! speech work.
 
 use super::english::{Phrase, is_phrase_punct, split_keeping};
+use super::german_lexicon::{GermanLexicon, Reading, engine_ipa};
 use super::inventory::phoneme;
 use super::mandarin::MandarinLexicon;
 use super::syllables::{FrontEnd, Lang, lyrics_in};
+use super::ipa::tokenize_ipa;
 use crate::anatomy::human::BodyMix;
 use super::{Intonation, Segment, Syllable};
 
@@ -582,10 +587,84 @@ pub fn word(typed: &str) -> Vec<Segment> {
     parsed_segments(&letters, stressed).0
 }
 
+/// One word, as typed, to segments with stress: the lexicon's reading, else the rules'.
+pub fn word_with(typed: &str, lex: &GermanLexicon) -> Vec<Segment> {
+    let letters: String = typed.chars().filter(|c| is_letter(*c)).collect();
+    let Some(r) = lex.read(&letters) else { return word(typed) };
+    let lower: String = letters.chars().map(de_lower).collect();
+    let mut segs = lexicon_segments(&r.syllables.concat());
+    if is_function_word(&lower) {
+        // as the rules say them: leaning on a neighbour, with no pitch accent of their own
+        for s in &mut segs {
+            s.stress = s.stress.map(|_| 0);
+        }
+    } else if segs.first().is_some_and(|s| is_nucleus(&s.ipa)) {
+        segs.insert(0, Segment { ipa: "ʔ".into(), ..Default::default() });
+    }
+    segs
+}
+
+/// Lexicon IPA → segments in the engine's inventory, a long vowel lengthened as the rules lengthen
+/// one (by [`LONG_VOWEL`], not the tokenizer's fixed duration).
+fn lexicon_segments(ipa: &str) -> Vec<Segment> {
+    let mut segs = tokenize_ipa(&engine_ipa(ipa));
+    for s in &mut segs {
+        if s.dur.is_some() && is_nucleus(&s.ipa) {
+            s.dur = None;
+            s.length = Some(LONG_VOWEL);
+        }
+    }
+    segs
+}
+
 /// Whether an IPA segment parsed from a written form is a syllable's nucleus (a German
 /// diphthong counts as one, as the tokenizer keeps it).
 fn is_nucleus(ipa: &str) -> bool {
     super::planner::is_vowel(ipa, BodyMix::MALE) || matches!(ipa, "aɪ" | "aʊ" | "ɔɪ")
+}
+
+/// One word's sung syllables, the lexicon's when it reads the word: its syllables, each with the
+/// spelling the wortliste gives it (else the rules' division of the spelling, when they count as
+/// many syllables; else the whole word on the first note). A vowel-initial word starts with [ʔ].
+fn sung_syllables_with(typed: &str, lex: &GermanLexicon) -> Vec<Syllable> {
+    let typed_chars: Vec<char> = typed.chars().filter(|c| is_letter(*c)).collect();
+    let letters: String = typed_chars.iter().collect();
+    match lex.read(&letters).and_then(|r| lexicon_syllables(&typed_chars, &r)) {
+        Some(out) => out,
+        None => sung_syllables(typed),
+    }
+}
+
+fn lexicon_syllables(typed_chars: &[char], r: &Reading) -> Option<Vec<Syllable>> {
+    let mut out: Vec<Syllable> = Vec::new();
+    for syl in &r.syllables {
+        let segs = lexicon_segments(syl);
+        let b = segs.iter().position(|s| is_nucleus(&s.ipa))?;
+        out.push(Syllable { onset: segs[..b].to_vec(), nucleus: segs[b].clone(), coda: segs[b + 1..].to_vec(), ..Default::default() });
+    }
+    if out[0].onset.is_empty() {
+        out[0].onset.push(Segment { ipa: "ʔ".into(), ..Default::default() });
+    }
+    // the spelling on the notes, in the letters as typed
+    let lens: Option<Vec<usize>> = r.pieces.as_ref().map(|p| p.iter().map(|x| x.chars().count()).collect());
+    let texts: Vec<String> = match lens.filter(|l| l.iter().sum::<usize>() == typed_chars.len()) {
+        Some(lens) => {
+            let mut at = 0;
+            lens.iter().map(|n| { let t = typed_chars[at..at + n].iter().collect(); at += n; t }).collect()
+        }
+        None => {
+            let ruled: Vec<String> = sung_syllables(&typed_chars.iter().collect::<String>()).into_iter().map(|s| s.text).collect();
+            if ruled.len() == out.len() {
+                ruled
+            } else {
+                (0..out.len()).map(|k| if k == 0 { typed_chars.iter().collect() } else { String::new() }).collect()
+            }
+        }
+    };
+    for (s, t) in out.iter_mut().zip(texts) {
+        s.text = t;
+    }
+    Some(out)
 }
 
 /// One word's sung syllables. The text of each is the spelling it covers; a word from `WORDS` is
@@ -644,9 +723,9 @@ fn sung_syllables(typed: &str) -> Vec<Syllable> {
 
 /// The German front end for the lyrics router ([`super::syllables::read_lyrics`]). German shares
 /// the Latin alphabet with English, Turkish and Finnish, so the player chooses it (`Lang::De`).
-pub struct German;
+pub struct German<'a>(pub &'a GermanLexicon);
 
-impl FrontEnd for German {
+impl FrontEnd for German<'_> {
     fn starts(&self, c: char) -> bool {
         is_letter(c)
     }
@@ -654,7 +733,7 @@ impl FrontEnd for German {
         is_letter(c) || c == '-' || c == '\''
     }
     fn word(&self, tok: &str) -> Vec<Syllable> {
-        tok.split('-').flat_map(sung_syllables).collect()
+        tok.split('-').flat_map(|w| sung_syllables_with(w, self.0)).collect()
     }
 }
 
@@ -666,6 +745,11 @@ pub fn lyrics_to_syllables(text: &str) -> Vec<Syllable> {
 /// German text → phrases of segments. Phrase punctuation breaks phrases as in English; numbers are
 /// read out in German ("21" → "einundzwanzig", "3,5" → "drei komma fünf").
 pub fn to_phrases(text: &str) -> Vec<Phrase> {
+    to_phrases_with(text, &GermanLexicon::new())
+}
+
+/// [`to_phrases`], reading words with the lexicon first.
+pub fn to_phrases_with(text: &str, lex: &GermanLexicon) -> Vec<Phrase> {
     let normalized = expand_numbers(&compose(text));
     let mut phrases = Vec::new();
     let mut words: Vec<String> = Vec::new();
@@ -673,7 +757,7 @@ pub fn to_phrases(text: &str) -> Vec<Phrase> {
         let mut segs: Vec<Segment> = Vec::new();
         let mut said: Vec<String> = Vec::new();
         for w in words.drain(..) {
-            let mut ws = word(&w);
+            let mut ws = word_with(&w, lex);
             let Some(last) = ws.last_mut() else { continue };
             last.word_end = Some(true);
             segs.append(&mut ws);
