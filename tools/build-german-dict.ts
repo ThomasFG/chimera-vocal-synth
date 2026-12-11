@@ -39,6 +39,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { CompoundSplitter } from "./lib/de-compound";
+import { Stress, hyphenPieces } from "./lib/de-stress";
 import { M2MAligner, type Chunk } from "./lib/m2m-align";
 
 const MFA_URL = "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-german_mfa-v3.0.0/german_mfa.dict";
@@ -297,6 +298,31 @@ const pairs: [string[], string[]][] = both.map((k) => [parseHyphenation(hyph.get
 const aligner = new M2MAligner({ maxX: 3, maxY: 2, iterations: Number(opt("--iterations") ?? 10), restrict: true });
 const ll = aligner.train(pairs);
 
+/**
+ * MFA writes /h/ before /iː ɪ/ as [ç], in every such word and before no other vowel (hier
+ * [çiːɐ], hinter [çɪntɐ]; 750 word-initial cases, none with h): the phonetic rule its phone set
+ * documents for English ([h] → [ç] before front vowels). The planner makes coarticulation
+ * itself, and a sung [ç] is a strong palatal fricative: where the alignment gives the letter h alone
+ * to ç, it is h again. Spelled ch stays ç (China, Chemie).
+ */
+let hFromC = 0;
+for (const [k, p] of mfa) {
+  if (!p.includes("ç")) continue;
+  const letters = [...k];
+  for (const c of aligner.align(letters, p) ?? [])
+    if (c.letters[1] - c.letters[0] === 1 && letters[c.letters[0]] === "h" && c.phones[1] - c.phones[0] === 1 && p[c.phones[0]] === "ç") {
+      p[c.phones[0]] = "h";
+      hFromC++;
+    }
+}
+
+const stress = new Stress({ vowels: VOWELS, syllabic: SYLLABIC, diphthongs: DIPHTHONGS });
+/** Syllables with their stress marks: ˈ primary, ˌ secondary (later constituents of a compound). */
+function marked(syl: string[][], h: string | undefined): string {
+  const at = stress.word(syl, h ? hyphenPieces(h) : null);
+  return syl.map((x, i) => (i === at[0] ? "ˈ" : at.indexOf(i) > 0 ? "ˌ" : "") + ipa(x)).join(".");
+}
+
 const stats = {
   mfa: mfa.size, wortliste: hyph.size, both: both.length,
   split: 0, fromSpelling: 0, insideChunkPlaced: 0, repaired: 0, lastRepaired: 0, repair: { merged: 0, glide: 0, splitInside: 0 }, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
@@ -346,7 +372,7 @@ for (const [k, p] of mfa) {
     syl = divide(p, syllableStartsByRule(p), false) ?? [p];
     stats.byRule++;
   }
-  out.push(`${k}\t${syl.map(ipa).join(".")}\t${h ?? ""}`);
+  out.push(`${k}\t${marked(syl, h)}\t${h ?? ""}`);
 }
 
 // ---------------------------------------------------------------- composing compounds MFA lacks
@@ -456,7 +482,7 @@ for (const [k, h] of hyph) {
   keys.forEach((key, i) => {
     if (constituents.has(key) || mfa.get(key)?.join(" ") === sounds[i]) return;
     const p = sounds[i].split(" ");
-    constituents.set(key, `@${key}\t${partSyllables(names[i], p).map(ipa).join(".")}\t${names[i]}`);
+    constituents.set(key, `@${key}\t${marked(partSyllables(names[i], p), names[i])}\t${names[i]}`);
   });
 }
 lacking.constituents = constituents.size;
@@ -475,7 +501,7 @@ if (report) {
     [
       `# German lexicon build report`,
       `EM log-likelihood per iteration: ${ll.map((x) => x.toFixed(0)).join(" ")}`,
-      `stats: ${JSON.stringify(stats, null, 1)}`,
+      `stats: ${JSON.stringify({ ...stats, hFromC }, null, 1)}`,
       `\n## most probable chunk pairs`,
       ...aligner.table(80).map(([x, y, q]) => `${x}\t${y}\t${q.toExponential(2)}`),
       `\n## composing compounds (held out), --compose ${COMPOSE}`,
