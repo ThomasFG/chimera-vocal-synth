@@ -1,11 +1,16 @@
 /**
  * Build the German front end's lexicon shipped to the browser (and read by the CLI).
  * Usage: bun tools/build-german-dict.ts [--dict german_mfa.dict] [--wortliste dir] [--report file]
- * Output: public/data/german.txt.gz, one word per line:
- *   "wort<TAB>faː.tɐ<TAB>Va-ter": the pronunciation in the inventory's IPA, one syllable (one sung
+ * Output: public/data/german.txt.gz, one entry per line:
+ * - "wort<TAB>faː.tɐ<TAB>Va-ter": an MFA word: the pronunciation in the inventory's IPA, one syllable (one sung
  *   note) per ".", long vowels with ː; then the spelling as the wortliste hyphenates it for song
  *   texts, with its morphology marks (< prefix, > suffix, = compound), or empty for a word the
  *   wortliste doesn't have.
+ * - "<TAB><TAB>Wind=en<.er-gi-.en": a compound MFA lacks, only its decomposition (the word is its
+ *   letters, lowercase, ß as ss). Its sounds are its constituents' syllables joined: each one's
+ *   "@" line, or else the word spelled so.
+ * - "@energien<TAB>ɛ.nɛʁ.giː.ən<TAB>en<.er-gi-.en": a constituent whose sounds differ from its MFA
+ *   word's (a linking element, "@arbeits"), or that has none.
  *
  * Sources, nothing invented: the build picks, maps and divides what they say.
  * - Sounds: the German MFA pronunciation dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY 4.0;
@@ -22,6 +27,11 @@
  * - Where they can't (no wortliste entry, or the boundaries don't give one vowel per syllable), the
  *   sounds are divided by the official spelling rule applied to phones (Amtliche Regelung §110:
  *   between vowels one consonant starts the next syllable; of several, only the last).
+ * - An MFA word the wortliste lacks but whose constituents its compounds have is split into them
+ *   (tools/lib/de-compound.ts) and syllabified as their joined hyphenation.
+ * - A constituent's sounds for a compound MFA lacks: its MFA word, or else the sounds the aligned MFA
+ *   compounds give it most often (`soundsOf`; chosen against the alternatives on held-out compounds
+ *   and the supervisor's review, docs/german.md).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -342,21 +352,53 @@ for (const [k, p] of mfa) {
 
 // ---------------------------------------------------------------- composing compounds MFA lacks
 
-/** constituent → its sounds in the MFA compounds that have it → how often */
+/** constituent → its sounds in the MFA compounds that have it → how often; also keyed by the first
+ * sound of what follows it ("kamin|z"), since a constituent's last sound assimilates to the next
+ * (MFA: Ka-min=keh-rer [kamiːŋkeːʁɐ]) */
 const partSounds = new Map<string, Map<string, number>>();
-const count = (key: string, sounds: string, d: number) => {
-  const m = partSounds.get(key) ?? partSounds.set(key, new Map()).get(key)!;
-  m.set(sounds, (m.get(sounds) ?? 0) + d);
+const count = (key: string, sounds: string, d: number, next: string) => {
+  for (const k of [key, `${key}|${next}`]) {
+    const m = partSounds.get(k) ?? partSounds.set(k, new Map()).get(k)!;
+    m.set(sounds, (m.get(sounds) ?? 0) + d);
+  }
 };
-for (const o of observed) for (const [key, sounds] of o.parts) count(key, sounds, 1);
+const nextOf = (parts: [string, string][], i: number) => (i + 1 < parts.length ? parts[i + 1][1].split(" ")[0] : "#");
+for (const o of observed) o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
 
-/** A constituent's sounds: the most frequent in MFA compounds, else the MFA word spelled so. */
-function soundsOf(key: string): string | null {
-  const m = partSounds.get(key);
+function mostFrequent(k: string): string | null {
+  const m = partSounds.get(k);
   let best: string | null = null;
   let n = 0;
   if (m) for (const [s, c] of m) if (c > n) [best, n] = [s, c];
-  return best ?? mfa.get(key)?.join(" ") ?? null;
+  return best;
+}
+
+/**
+ * A constituent's sounds, by `COMPOSE`:
+ * - "frequent": the most frequent in MFA compounds, else the MFA word spelled so;
+ * - "word": the MFA word spelled so, else the most frequent in compounds;
+ * - "context": as in compounds where the same sound follows, else the MFA word, else the most
+ *   frequent in compounds.
+ */
+const COMPOSE = (opt("--compose") ?? "word") as "frequent" | "word" | "context";
+function soundsOf(key: string, next: string, policy = COMPOSE): string | null {
+  const word = mfa.get(key)?.join(" ") ?? null;
+  if (policy === "frequent") return mostFrequent(key) ?? word;
+  if (policy === "word") return word ?? mostFrequent(key);
+  return mostFrequent(`${key}|${next}`) ?? word ?? mostFrequent(key);
+}
+
+/** Compose from constituent keys: each one's sounds given the first sound of the next one's. */
+function compose(keys: string[], policy = COMPOSE): string[] | null {
+  const out: string[] = new Array(keys.length);
+  let next = "#";
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const s = soundsOf(keys[i], next, policy);
+    if (s === null) return null;
+    out[i] = s;
+    next = s.split(" ")[0];
+  }
+  return out;
 }
 
 // held out: compose each MFA compound from what the other compounds say, compare with MFA
@@ -370,9 +412,9 @@ function alternationFree(s: string, degeminate = false): string {
 }
 const composeDiffs: string[] = [];
 for (const o of observed) {
-  for (const [key, sounds] of o.parts) count(key, sounds, -1);
-  const got = o.parts.map(([key]) => soundsOf(key));
-  if (got.every((g) => g !== null)) {
+  o.parts.forEach(([key, sounds], i) => count(key, sounds, -1, nextOf(o.parts, i)));
+  const got = compose(o.parts.map(([key]) => key));
+  if (got) {
     composeEval.composed++;
     const want = mfa.get(o.word)!.join(" ");
     if (got.join(" ") === want) composeEval.same++;
@@ -381,19 +423,59 @@ for (const o of observed) {
     else if (++composeEval.residual % 70 === 0) composeDiffs.push(`${hyph.get(o.word)}\t${want}\t${got.join(" | ")}`);
 
   }
-  for (const [key, sounds] of o.parts) count(key, sounds, 1);
+  o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
 }
 
-// the wortliste compounds MFA lacks
-const lacking = { compounds: 0, composable: 0, missingParts: new Map<string, number>() };
+// a reviewed sample, composed by every policy (held out as above)
+const reviewed: string[] = [];
+const review = opt("--review");
+if (review) {
+  const byHyph = new Map(observed.map((o) => [hyph.get(o.word)!, o]));
+  for (const line of readFileSync(review, "utf8").split("\n").slice(1)) {
+    const f = line.split("\t");
+    const o = byHyph.get(f[0]);
+    if (!o) continue;
+    o.parts.forEach(([key, sounds], i) => count(key, sounds, -1, nextOf(o.parts, i)));
+    const keys = o.parts.map(([key]) => key);
+    const show = (pol: typeof COMPOSE) => compose(keys, pol)?.join(" | ") ?? "-";
+    reviewed.push([f[3]?.trim(), f[0], `MFA ${f[1]}`, `frequent ${show("frequent")}`, `word ${show("word")}`, `context ${show("context")}`].join("\t"));
+    o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
+  }
+}
+
+/** A constituent's syllables, from its own hyphenation as the word's are (`repair`, then §110). */
+function partSyllables(h: string, p: string[]): string[][] {
+  const { letters, starts } = parseHyphenation(h);
+  const chunks = aligner.align(letters, p);
+  const ps = chunks && phoneStarts(chunks, starts, p);
+  if (ps) return divide(p, ps.starts, true) ?? repair(p, ps.starts, { merged: 0, glide: 0, splitInside: 0 });
+  return divide(p, syllableStartsByRule(p), false) ?? [p];
+}
+
+// the wortliste compounds MFA lacks: written as their decomposition ("<TAB><TAB>Wort=teil"),
+// and each constituent whose sounds aren't its MFA word's as "@teil<TAB>syllables<TAB>Teil"
+const lacking = { compounds: 0, composable: 0, constituents: 0, missingParts: new Map<string, number>() };
+const constituents = new Map<string, string>();
 for (const [k, h] of hyph) {
   if (mfa.has(k) || !/=/.test(h)) continue;
   lacking.compounds++;
-  const keys = h.split(/=+>?/).filter(Boolean).map(partKey);
-  const miss = keys.filter((key) => soundsOf(key) === null);
-  if (miss.length === 0) lacking.composable++;
-  else for (const m of miss) lacking.missingParts.set(m, (lacking.missingParts.get(m) ?? 0) + 1);
+  const names = h.split(/=+>?/).filter(Boolean);
+  const keys = names.map(partKey);
+  const sounds = compose(keys);
+  if (!sounds) {
+    for (const key of keys) if (soundsOf(key, "#") === null) lacking.missingParts.set(key, (lacking.missingParts.get(key) ?? 0) + 1);
+    continue;
+  }
+  lacking.composable++;
+  out.push(`\t\t${h}`); // the word is the hyphenation's letters: no key, 0.65 MB less
+  keys.forEach((key, i) => {
+    if (constituents.has(key) || mfa.get(key)?.join(" ") === sounds[i]) return;
+    const p = sounds[i].split(" ");
+    constituents.set(key, `@${key}\t${partSyllables(names[i], p).map(ipa).join(".")}\t${names[i]}`);
+  });
 }
+lacking.constituents = constituents.size;
+out.push(...constituents.values());
 
 out.sort();
 
@@ -411,10 +493,12 @@ if (report) {
       `stats: ${JSON.stringify(stats, null, 1)}`,
       `\n## most probable chunk pairs`,
       ...aligner.table(80).map(([x, y, q]) => `${x}\t${y}\t${q.toExponential(2)}`),
-      `\n## composing compounds (held out)`,
+      `\n## composing compounds (held out), --compose ${COMPOSE}`,
       JSON.stringify(composeEval),
-      `wortliste compounds MFA lacks: ${lacking.compounds}, composable: ${lacking.composable}`,
+      `wortliste compounds MFA lacks: ${lacking.compounds}, composable (written): ${lacking.composable}, constituents written: ${lacking.constituents}`,
       `most frequent missing constituents: ${[...lacking.missingParts].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([m, c]) => `${m} ${c}`).join(", ")}`,
+      `\n## reviewed sample by policy`,
+      ...reviewed,
       `\n## composed differently from MFA, not by an alternation or a doubled consonant (every 70th)`,
       ...composeDiffs,
       `\n## sample of words whose spelling syllables didn't transfer`,
