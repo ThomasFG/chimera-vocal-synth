@@ -206,21 +206,31 @@ const ipa = (syl: string[]): string => syl.map((x, i) => (x === "ɐ" && i > 0 &&
 const MARK = /[-·<>=.]/;
 
 /** A hyphenated word's letters (lowercase) and the letter positions where a syllable starts. */
-function parseHyphenation(h: string): { letters: string[]; starts: number[] } {
+function parseHyphenation(h: string): { letters: string[]; starts: number[]; compound: number[] } {
   const letters: string[] = [];
   const starts: number[] = [];
+  /** which of `starts` are compound boundaries (=) */
+  const compound: number[] = [];
   let pending = false;
+  let joint = false;
   for (const ch of h) {
     if (MARK.test(ch)) {
       pending = letters.length > 0;
+      joint ||= ch === "=";
       continue;
     }
-    if (pending) starts.push(letters.length);
-    pending = false;
+    if (pending) {
+      if (joint) compound.push(starts.length);
+      starts.push(letters.length);
+    }
+    pending = joint = false;
     letters.push(ch.toLowerCase());
   }
-  return { letters, starts };
+  return { letters, starts, compound };
 }
+
+/** A constituent's lookup key, as the splitter's: letters only, lowercase, ß as ss. */
+const partKey = (h: string) => h.replace(/[-·<>=.]/g, "").toLowerCase().replace(/ß/g, "ss");
 
 /**
  * Phone positions of the letter boundaries, or null when one can't be placed. A boundary inside an
@@ -286,6 +296,7 @@ const failures: string[] = [];
 const out: string[] = [];
 const how: string[] = [];
 const splitter = new CompoundSplitter(hyph.values());
+const observed: { word: string; parts: [string, string][] }[] = [];
 for (const [k, p] of mfa) {
   const known = hyph.get(k);
   // a word the wortliste lacks, made of constituents its compounds have
@@ -294,10 +305,17 @@ for (const [k, p] of mfa) {
   if (parts) stats.split++;
   let syl: string[][] | null = null;
   if (h) {
-    const { letters, starts } = parseHyphenation(h);
+    const { letters, starts, compound } = parseHyphenation(h);
     const chunks = aligner.align(letters, p);
     const ps = chunks && phoneStarts(chunks, starts, p);
     syl = ps && divide(p, ps.starts, true);
+    // the sounds of each constituent of a wortliste compound, for composing the ones MFA lacks
+    if (known && ps && compound.length) {
+      const names = known.split(/=+>?/).filter(Boolean);
+      const cuts = [0, ...compound.map((i) => ps.starts[i]), p.length];
+      if (names.length === cuts.length - 1)
+        observed.push({ word: k, parts: names.map((n, i) => [partKey(n), p.slice(cuts[i], cuts[i + 1]).join(" ")]) });
+    }
     if (syl) {
       stats.fromSpelling++;
       if (ps!.inside) stats.insideChunkPlaced++;
@@ -321,6 +339,62 @@ for (const [k, p] of mfa) {
   }
   out.push(`${k}\t${syl.map(ipa).join(".")}\t${h ?? ""}`);
 }
+
+// ---------------------------------------------------------------- composing compounds MFA lacks
+
+/** constituent → its sounds in the MFA compounds that have it → how often */
+const partSounds = new Map<string, Map<string, number>>();
+const count = (key: string, sounds: string, d: number) => {
+  const m = partSounds.get(key) ?? partSounds.set(key, new Map()).get(key)!;
+  m.set(sounds, (m.get(sounds) ?? 0) + d);
+};
+for (const o of observed) for (const [key, sounds] of o.parts) count(key, sounds, 1);
+
+/** A constituent's sounds: the most frequent in MFA compounds, else the MFA word spelled so. */
+function soundsOf(key: string): string | null {
+  const m = partSounds.get(key);
+  let best: string | null = null;
+  let n = 0;
+  if (m) for (const [s, c] of m) if (c > n) [best, n] = [s, c];
+  return best ?? mfa.get(key)?.join(" ") ?? null;
+}
+
+// held out: compose each MFA compound from what the other compounds say, compare with MFA
+const composeEval = { compounds: observed.length, composed: 0, same: 0, sameUpToAlternation: 0, sameUpToDegemination: 0, residual: 0 };
+/** For the evaluation only: MFA's four frequent alternations (ən/n̩, əl/l̩, əm/m̩, ɐ/ʁ) made one, and
+ * optionally a doubled consonant (Berg=kris-tall: MFA [bɛʁkʁɪs…]) made single. */
+function alternationFree(s: string, degeminate = false): string {
+  let x = s.replace(/n̩/g, "ə n").replace(/l̩/g, "ə l").replace(/m̩/g, "ə m").replace(/ɐ/g, "ʁ");
+  if (degeminate) x = x.replace(/(\S+) \1(?= |$)/g, (m, c) => (VOWELS.has(c) ? m : c));
+  return x;
+}
+const composeDiffs: string[] = [];
+for (const o of observed) {
+  for (const [key, sounds] of o.parts) count(key, sounds, -1);
+  const got = o.parts.map(([key]) => soundsOf(key));
+  if (got.every((g) => g !== null)) {
+    composeEval.composed++;
+    const want = mfa.get(o.word)!.join(" ");
+    if (got.join(" ") === want) composeEval.same++;
+    else if (alternationFree(got.join(" ")) === alternationFree(want)) composeEval.sameUpToAlternation++;
+    else if (alternationFree(got.join(" "), true) === alternationFree(want, true)) composeEval.sameUpToDegemination++;
+    else if (++composeEval.residual % 70 === 0) composeDiffs.push(`${hyph.get(o.word)}\t${want}\t${got.join(" | ")}`);
+
+  }
+  for (const [key, sounds] of o.parts) count(key, sounds, 1);
+}
+
+// the wortliste compounds MFA lacks
+const lacking = { compounds: 0, composable: 0, missingParts: new Map<string, number>() };
+for (const [k, h] of hyph) {
+  if (mfa.has(k) || !/=/.test(h)) continue;
+  lacking.compounds++;
+  const keys = h.split(/=+>?/).filter(Boolean).map(partKey);
+  const miss = keys.filter((key) => soundsOf(key) === null);
+  if (miss.length === 0) lacking.composable++;
+  else for (const m of miss) lacking.missingParts.set(m, (lacking.missingParts.get(m) ?? 0) + 1);
+}
+
 out.sort();
 
 mkdirSync("public/data", { recursive: true });
@@ -337,6 +411,12 @@ if (report) {
       `stats: ${JSON.stringify(stats, null, 1)}`,
       `\n## most probable chunk pairs`,
       ...aligner.table(80).map(([x, y, q]) => `${x}\t${y}\t${q.toExponential(2)}`),
+      `\n## composing compounds (held out)`,
+      JSON.stringify(composeEval),
+      `wortliste compounds MFA lacks: ${lacking.compounds}, composable: ${lacking.composable}`,
+      `most frequent missing constituents: ${[...lacking.missingParts].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([m, c]) => `${m} ${c}`).join(", ")}`,
+      `\n## composed differently from MFA, not by an alternation or a doubled consonant (every 70th)`,
+      ...composeDiffs,
       `\n## sample of words whose spelling syllables didn't transfer`,
       ...failures,
     ].join("\n") + "\n",
