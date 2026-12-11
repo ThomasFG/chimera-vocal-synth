@@ -30,8 +30,7 @@
  * - An MFA word the wortliste lacks but whose constituents its compounds have is split into them
  *   (tools/lib/de-compound.ts) and syllabified as their joined hyphenation.
  * - A constituent's sounds for a compound MFA lacks: its MFA word, or else the sounds the aligned MFA
- *   compounds give it most often (`soundsOf`; chosen against the alternatives on held-out compounds
- *   and the supervisor's review, docs/german.md).
+ *   compounds give it most often, else its MFA word (`soundsOf`; chosen against WikiPron).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -352,18 +351,13 @@ for (const [k, p] of mfa) {
 
 // ---------------------------------------------------------------- composing compounds MFA lacks
 
-/** constituent → its sounds in the MFA compounds that have it → how often; also keyed by the first
- * sound of what follows it ("kamin|z"), since a constituent's last sound assimilates to the next
- * (MFA: Ka-min=keh-rer [kamiːŋkeːʁɐ]) */
+/** constituent → its sounds in the MFA compounds that have it → how often */
 const partSounds = new Map<string, Map<string, number>>();
-const count = (key: string, sounds: string, d: number, next: string) => {
-  for (const k of [key, `${key}|${next}`]) {
-    const m = partSounds.get(k) ?? partSounds.set(k, new Map()).get(k)!;
-    m.set(sounds, (m.get(sounds) ?? 0) + d);
-  }
+const count = (key: string, sounds: string, d: number) => {
+  const m = partSounds.get(key) ?? partSounds.set(key, new Map()).get(key)!;
+  m.set(sounds, (m.get(sounds) ?? 0) + d);
 };
-const nextOf = (parts: [string, string][], i: number) => (i + 1 < parts.length ? parts[i + 1][1].split(" ")[0] : "#");
-for (const o of observed) o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
+for (const o of observed) o.parts.forEach(([key, sounds]) => count(key, sounds, 1));
 
 function mostFrequent(k: string): string | null {
   const m = partSounds.get(k);
@@ -374,31 +368,22 @@ function mostFrequent(k: string): string | null {
 }
 
 /**
- * A constituent's sounds, by `COMPOSE`:
- * - "frequent": the most frequent in MFA compounds, else the MFA word spelled so;
- * - "word": the MFA word spelled so, else the most frequent in compounds;
- * - "context": as in compounds where the same sound follows, else the MFA word, else the most
- *   frequent in compounds.
+ * A constituent's sounds: the most frequent in the aligned MFA compounds that have it, else its MFA
+ * word. Chosen against WikiPron (tools/eval-german-wikipron.ts; 4,705 composed compounds MFA lacks,
+ * identical after normalisation): 87.8 %; its MFA word first 85.1 %; most frequent for modifiers,
+ * word for heads 86.3 %. `--compose word` keeps the alternative for comparison.
  */
-const COMPOSE = (opt("--compose") ?? "word") as "frequent" | "word" | "context";
-function soundsOf(key: string, next: string, policy = COMPOSE): string | null {
+const COMPOSE = (opt("--compose") ?? "frequent") as "frequent" | "word";
+function soundsOf(key: string, policy: string = COMPOSE): string | null {
   const word = mfa.get(key)?.join(" ") ?? null;
-  if (policy === "frequent") return mostFrequent(key) ?? word;
   if (policy === "word") return word ?? mostFrequent(key);
-  return mostFrequent(`${key}|${next}`) ?? word ?? mostFrequent(key);
+  return mostFrequent(key) ?? word;
 }
 
-/** Compose from constituent keys: each one's sounds given the first sound of the next one's. */
+/** Compose from constituent keys: each one's sounds, or null when one has none. */
 function compose(keys: string[], policy = COMPOSE): string[] | null {
-  const out: string[] = new Array(keys.length);
-  let next = "#";
-  for (let i = keys.length - 1; i >= 0; i--) {
-    const s = soundsOf(keys[i], next, policy);
-    if (s === null) return null;
-    out[i] = s;
-    next = s.split(" ")[0];
-  }
-  return out;
+  const out = keys.map((k) => soundsOf(k, policy));
+  return out.every((s) => s !== null) ? (out as string[]) : null;
 }
 
 // held out: compose each MFA compound from what the other compounds say, compare with MFA
@@ -412,7 +397,7 @@ function alternationFree(s: string, degeminate = false): string {
 }
 const composeDiffs: string[] = [];
 for (const o of observed) {
-  o.parts.forEach(([key, sounds], i) => count(key, sounds, -1, nextOf(o.parts, i)));
+  o.parts.forEach(([key, sounds]) => count(key, sounds, -1));
   const got = compose(o.parts.map(([key]) => key));
   if (got) {
     composeEval.composed++;
@@ -423,7 +408,7 @@ for (const o of observed) {
     else if (++composeEval.residual % 70 === 0) composeDiffs.push(`${hyph.get(o.word)}\t${want}\t${got.join(" | ")}`);
 
   }
-  o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
+  o.parts.forEach(([key, sounds]) => count(key, sounds, 1));
 }
 
 // a reviewed sample, composed by every policy (held out as above)
@@ -435,11 +420,11 @@ if (review) {
     const f = line.split("\t");
     const o = byHyph.get(f[0]);
     if (!o) continue;
-    o.parts.forEach(([key, sounds], i) => count(key, sounds, -1, nextOf(o.parts, i)));
+    o.parts.forEach(([key, sounds]) => count(key, sounds, -1));
     const keys = o.parts.map(([key]) => key);
     const show = (pol: typeof COMPOSE) => compose(keys, pol)?.join(" | ") ?? "-";
-    reviewed.push([f[3]?.trim(), f[0], `MFA ${f[1]}`, `frequent ${show("frequent")}`, `word ${show("word")}`, `context ${show("context")}`].join("\t"));
-    o.parts.forEach(([key, sounds], i) => count(key, sounds, 1, nextOf(o.parts, i)));
+    reviewed.push([f[3]?.trim(), f[0], `MFA ${f[1]}`, `frequent ${show("frequent")}`, `word ${show("word")}`].join("\t"));
+    o.parts.forEach(([key, sounds]) => count(key, sounds, 1));
   }
 }
 
@@ -463,7 +448,7 @@ for (const [k, h] of hyph) {
   const keys = names.map(partKey);
   const sounds = compose(keys);
   if (!sounds) {
-    for (const key of keys) if (soundsOf(key, "#") === null) lacking.missingParts.set(key, (lacking.missingParts.get(key) ?? 0) + 1);
+    for (const key of keys) if (soundsOf(key) === null) lacking.missingParts.set(key, (lacking.missingParts.get(key) ?? 0) + 1);
     continue;
   }
   lacking.composable++;
