@@ -6,7 +6,9 @@
  *
  * --words-out writes the judged words as they are spelled (the wortliste's letters, ß and capitals
  * kept, else Wiktionary's headword), for another front end to read. --candidate then judges that
- * front end's "spelling<TAB>ˈsyl.syl" lines on the same words instead of the lexicon.
+ * front end's "spelling<TAB>ˈsyl.syl" lines on the same words instead of the lexicon. --judge
+ * words.tsv judges the candidate on other words instead ("spelling<TAB>group" lines; words
+ * Wiktionary lacks are left out), such as the words the lexicon lacks.
  *
  * Source: the German Wiktionary as kaikki.org extracts it with wiktextract (Ylonen 2022, LREC),
  * under Wiktionary's licenses (CC BY-SA, GFDL). kaikki serves only its latest extract, so the run
@@ -163,6 +165,13 @@ for (const [k, h] of compounds) {
   const syl = wiki.has(k) && compose(h);
   if (syl) entries.push(["compounds MFA lacks, composed", k, syl, spelled(k, h)]);
 }
+if (opt("--judge")) {
+  entries.length = 0;
+  for (const line of readFileSync(opt("--judge")!, "utf8").split("\n")) {
+    const [w, group] = line.split("\t");
+    if (w && wiki.has(key(w))) entries.push([group ?? "words", key(w), "", w]);
+  }
+}
 const wordsOut = opt("--words-out");
 if (wordsOut) await Bun.write(wordsOut, entries.map((e) => e[3]).join("\n") + "\n");
 const candidate = new Map<string, string>();
@@ -174,6 +183,7 @@ if (opt("--candidate"))
 let missing = 0;
 
 const nDiffs = Number(opt("--diffs") ?? 0);
+const perWord: string[] = []; // --per-word: key, edits, stress right (1/0/-), ours, Wiktionary
 const table = new Map<string, { n: number; same: number; edits: number; len: number; sn: number; sok: number; diffs: string[] }>();
 for (const [group, k, lexSyl, spelling] of entries) {
   const syl = opt("--candidate") ? candidate.get(spelling) : lexSyl;
@@ -189,6 +199,7 @@ for (const [group, k, lexSyl, spelling] of entries) {
   if (best === 0) g.same++;
   else if (g.diffs.length < nDiffs && Math.random() < 0.05) g.diffs.push(`${k}\t${syl}\t${refs.join(" | ")}`);
   g.edits += best;
+  const perWordStress = (r: string) => perWord.push(`${k}\t${best}\t${r}\t${syl}\t${refs.join(" | ")}`);
   g.len += [...a].length;
   // stress: the primary's syllable, where the syllable counts agree
   const ours = syl.split(".");
@@ -197,8 +208,10 @@ for (const [group, k, lexSyl, spelling] of entries) {
   if (comparable.length && at >= 0) {
     g.sn++;
     if (comparable.some((r) => r.at === at)) g.sok++;
-  }
+    perWordStress(comparable.some((r) => r.at === at) ? "1" : "0");
+  } else perWordStress("-");
 }
+if (opt("--per-word")) await Bun.write(opt("--per-word")!, perWord.join("\n") + "\n");
 const pct = (a: number, b: number) => `${((100 * a) / b).toFixed(1)} %`;
 console.log("group\twords\tsounds identical\tedits/100 symbols\tstress comparable\tstress right");
 const total = { n: 0, same: 0, sn: 0, sok: 0 };
