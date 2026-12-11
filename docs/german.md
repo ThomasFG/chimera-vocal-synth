@@ -6,8 +6,10 @@ written in Latin letters, so the lyrics router can't tell it from English by scr
 ([language-front-ends.md](language-front-ends.md)); English stays the default. Toned pinyin,
 Hangul, Cyrillic and Han characters in the same lyrics still go to their own front ends.
 
-`crates/chimera/src/phonetics/german.rs` reads German orthography by rule, with no dictionary: the
-spelling is regular enough that grapheme rules plus a short list of frequent words carry it.
+German is read through a pronunciation lexicon, `public/data/german.txt.gz` (2.6 MB), which the
+page fetches once German is chosen ([The lexicon](#the-lexicon), below). Until it arrives, and for
+the words it can't read, `crates/chimera/src/phonetics/german.rs` reads German orthography by rule:
+grapheme rules plus a short list of frequent words ([What the rules do](#what-the-rules-do)).
 
 ## Writing it
 
@@ -17,7 +19,73 @@ spelling is regular enough that grapheme rules plus a short list of frequent wor
 - Numbers are read out in Speak (`14` → `vierzehn`, `21` → `einundzwanzig`, `3,5` → `drei komma fünf`),
   digit by digit from a million up.
 
-## What it does
+## The lexicon
+
+`crates/chimera/src/phonetics/german_lexicon.rs` reads a word, in this order:
+
+1. **A word it has**: 143,248 words with their sounds, syllables and stress.
+2. **A compound it writes**: 173,505 compounds the sounds' source lacks, stored as their
+   constituents and composed when read.
+3. **A compound it can split** into the constituents of its own compounds (modifiers with their
+   linking elements, then a head; the fewest parts, then the most frequent): `Sonnenblumenfeldweg`.
+4. **Anything else**: the spelling rules.
+
+A compound's first constituent carries the primary stress, the others a secondary one. In Sing,
+each syllable shows the spelling the wortliste gives it (`Stra-ßen-bahn`).
+
+**Sources.** `tools/build-german-dict.ts` builds it from two pinned sources
+([GERMAN-LICENSE.txt](../public/data/GERMAN-LICENSE.txt)):
+
+- the sounds: the Montreal Forced Aligner's German MFA dictionary v3.0.0 (McAuliffe & Sonderegger
+  2024, CC BY 4.0), each word's most probable pronunciation as it is;
+- syllables and morphology (prefix, suffix, compound joints): the Trennmuster wortliste (MIT), its
+  song-lyrics style. Its syllables are moved onto MFA's phones by aligning letters to phones
+  (m2m, Jiampojamarn et al. 2007); where the two disagree, the spelling's division of the piece
+  is repaired, and the Duden rule (§110: one consonant to the next syllable) divides what the
+  wortliste lacks.
+
+**Stress** comes from the wortliste's morphology (`tools/lib/de-stress.ts`): a compound's first
+constituent; a stressed prefix (the verb particles, the stressed nominal prefixes, the prefixoids
+`hoch rück ober neben tief`, and `durch über um unter wider wieder hinter voll`, which are stressed
+in nouns and separable verbs); otherwise the stem, by Féry (1998, "German word stress in Optimality
+Theory"): final schwa syllables are outside it, a superheavy final syllable takes the stress, else
+the penult, and past a schwa penult the syllable before it.
+
+**What the engine gets.** The inventory has no [ʏ] and no [ɔʏ]: they are sung as [y] and [ɔɪ], as
+the rules sing them. The syllabic [n̩ l̩ m̩] are said [ən əl əm] (the IPA tokenizer drops the
+syllabic mark, and the syllable went with it). As in the rules, function words take no stress,
+and a vowel-initial word starts with [ʔ].
+
+**How close it is.** `tools/eval-german-wiktionary.ts` compares with the German Wiktionary (the
+kaikki.org extract of 2026-12-11; for evaluation only, nothing from it is in the lexicon). The
+percentages are sounds identical (after the conventions both write differently) / stress on the
+same syllable, for the words Wiktionary transcribes:
+
+| Words | | the rules alone | lexicon, splitter, then the rules |
+|---|---|---|---|
+| its words | 91,496 | 37.6 % / 77.9 % | 80.9 % / 86.5 % |
+| compounds it composes | 53,473 | 26.3 % / 76.7 % | 86.4 % / 83.8 % |
+| compounds it splits | 203,679 | 27.9 % / 79.4 % | 74.0 % / 83.5 % |
+| the rest (the rules either way) | 483,860 | 30.2 % / 72.4 % | 30.2 % / 72.4 % |
+| every one-word headword | 832,508 | 30.2 % / 75.0 % | 50.1 % / 77.4 % |
+
+Every headword counts once: the rest is mostly names, foreign words and rare inflected forms, so
+the totals understate what a text gains. The next step for that rest is to extend the lexicon
+where the splitter gains most: a G2P model trained on it, for the constituents it lacks.
+
+**MFA's errors are kept**, not corrected: its most probable variant is often the colloquial one,
+and some entries are wrong. Examples, Wiktionary after the arrow: `gib` [gɪp] ← [giːp], `König`
+[køːnɪk] (both are standard), `morgen` [mɔgn̩] ← [mɔʁgn̩], `für` [fə] ← [fyːɐ̯], `es` [əs],
+`nächste` [neːkstə] ← [nɛːçstə], `geimpft` [gaɪmft] ← [gəʔɪmpft], `Chöre` [tʃøːʁə] ← [køːʁə],
+`Pforzheim` [foːʁtshaɪm], `Hauptteil` [haʊptaɪl] (one t), `Kunststoffe` [kʊnstʃtɔf] (no final
+schwa). MFA writes /h/ before [iː ɪ] as [ç] in every word (`hier`, `Himmel`); the build maps that
+back to [h], as it maps its phone set to IPA.
+
+**Rebuilding it**: `bun tools/build-german-dict.ts` (it downloads the dictionary and the wortliste
+at their pinned versions; Python 3 runs the wortliste's own extraction script), then
+`bun tools/eval-german-wiktionary.ts`.
+
+## What the rules do
 
 | | |
 |---|---|
@@ -41,14 +109,14 @@ spelling is regular enough that grapheme rules plus a short list of frequent wor
   `Bücher`, `fünf` are too tense. Adding it needs its own articulatory targets
   (`chimera calibrate vowels`); `ɔʏ` (the `eu` of `Häuser`) is sung as `ɔɪ`, which the engine has
   from English `boy`.
-- **No lexicon.** Rules will mis-stress words the spelling doesn't decide: past participles with a
-  two-vowel stem (`gemacht`, `gesagt`) sit in the short word list, other compounds (`Haustür`,
-  `Bundesbahn`) get the first-syllable stress until a compound rule lands.
-- **Umlaut plurals keep the base vowel short only before `ch`** (`Bücher`); `Städte`, `Hände` rely on
-  the short-vowel context anyway, but `Chöre` and `Höfe` would need a lexicon.
-- **Loanwords are read as German** (`Computer` → `kɔmˈpuːtɐ`, `Chef` → `çɛf`).
+- **Until the lexicon loads, and for the words it can't read,** the rules mis-stress words the
+  spelling doesn't decide (compounds get first-syllable stress, loanwords are read as German:
+  `Computer` → `kɔmˈpuːtɐ`), and umlaut plurals keep the base vowel short only before `ch`.
+- **The lexicon's stress misses** the linking `s` of a compound's first part, which makes its last
+  syllable look superheavy (`Verwaltungs-` → verwalTUNGS), a stem's diphthong before a final schwa
+  (`arbeite` → arBEIte), and names (`Ronald` → roNALD).
 - **The plugin.** It reads Latin script as English in every project; German is in the web app only.
-- **Known misreadings:** `chs` is always `ks`, so `machst` and `nächste` are wrong; `-ien` is one
+- **The rules' known misreadings:** `chs` is always `ks`, so `machst` and `nächste` are wrong; `-ien` is one
   syllable (`Australien`); `ei` and `eu` are read as diphthongs across a prefix (`geimpft`,
   `beurteilt`); a letter said by its name is skipped (`S-Bahn`).
 - **No scramble-test material in German yet.** The reference for the rules is Duden's
