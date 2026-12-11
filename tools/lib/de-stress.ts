@@ -7,12 +7,16 @@
  * 2. In a constituent, a prefix (<) that carries stress takes it: the verb particles and the
  *    stressed nominal prefixes (Duden-Grammatik; Wiese 1996, "The Phonology of German"), the
  *    ambiguous ones (durch, über, um, unter, wider, wieder, hinter, voll) as stressed, which is right
- *    for nouns and separable verbs. Any other prefix (be ge er ver zer ent emp, loan prefixes) is
- *    passed over.
+ *    for nouns and separable verbs, and the native stressed prefixoids the wortliste marks as
+ *    prefixes (hoch< rück< ober< neben< tief<: Hochhaus, Rückseite). The unstressed native
+ *    prefixes (be ge er ver zer ent emp) and the loan prefixes (pro< kon< re< in<: an open class,
+ *    so the native stressed ones are the list) are passed over.
  * 3. Native suffixes (>) are outside the stem.
  * 4. The stem, by Féry: final schwa syllables are outside the window, their onset closing the
  *    syllable before (a·kus-ti-sche: akustisch); a superheavy final syllable (VVC, VCC) is stressed,
- *    else the penult; a schwa syllable never.
+ *    else the penult; a schwa syllable never: past a schwa penult the stress goes to the syllable
+ *    before it (Schil-de-rung, wa-cke-lig), unless the final is heavy (long vowel or diphthong:
+ *    Bä-cke-rei) or nothing precedes the schwa.
  * Measured against German Wiktionary: tools/eval-german-wiktionary.ts.
  */
 
@@ -25,7 +29,9 @@ export interface PhoneSets {
 const STRESSED = new Set(
   ("ab an auf aus bei da dar ein empor fort gegen her hin hinter los mit nach nieder um un ur vor weg " +
     "wider wieder zu zurück zusammen durch über unter voll miss after erz heraus herein herum herunter " +
-    "hinaus hinein hinunter voran voraus vorbei vorüber entgegen").split(" "),
+    "hinaus hinein hinunter voran voraus vorbei vorüber entgegen " +
+    // native prefixoids and English particles the wortliste marks as prefixes
+    "hoch rück ober neben tief außer inner für selb zwie rein aber out off over").split(" "),
 );
 
 export class Stress {
@@ -50,6 +56,12 @@ export class Stress {
     return long ? coda >= 1 : coda >= 2;
   }
 
+  /** a long vowel or a diphthong */
+  private heavy(syl: string[]): boolean {
+    const n = this.nucleus(syl);
+    return n >= 0 && (syl[n].endsWith("ː") || this.s.diphthongs.has(syl[n]));
+  }
+
   /** Féry on a stem: the index of its stressed syllable. */
   fery(syl: string[][]): number {
     const k = syl.length;
@@ -61,7 +73,11 @@ export class Stress {
     const n = j < k - 1 ? this.nucleus(syl[j + 1]) : 0;
     const extra = Math.max(n, 0);
     if (this.superheavy(syl[j], extra)) return j;
-    return this.isSchwa(syl[j - 1]) ? j : j - 1;
+    if (!this.isSchwa(syl[j - 1])) return j - 1;
+    // this breaks loans with a stressed suffix before schwa (O-pe-ret-te, Zi-ga-ret-te) but gets
+    // -ungen and the like (Wan-de-run-gen): limited to a word-final j, 191 fewer words came right
+    // and 57 fewer went wrong
+    return j >= 2 && !this.isSchwa(syl[j - 2]) && !this.heavy(syl[j]) ? j - 2 : j;
   }
 
   /**
