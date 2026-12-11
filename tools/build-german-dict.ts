@@ -1,23 +1,41 @@
 /**
  * Build the German front end's lexicon shipped to the browser (and read by the CLI).
- * Usage: bun tools/build-german-dict.ts [--dict path/to/german_mfa.dict] [--report]
- * Output: public/data/german.txt.gz, lines "wort<TAB>ˈfaː.tɐ": one pronunciation per word, in the
- * inventory's IPA, syllables split by "." (the sung notes), long vowels with ː.
+ * Usage: bun tools/build-german-dict.ts [--dict german_mfa.dict] [--wortliste dir] [--report file]
+ * Output: public/data/german.txt.gz, one word per line:
+ *   "wort<TAB>faː.tɐ<TAB>Va-ter": the pronunciation in the inventory's IPA, one syllable (one sung
+ *   note) per ".", long vowels with ː; then the spelling as the wortliste hyphenates it for song
+ *   texts, with its morphology marks (< prefix, > suffix, = compound), or empty for a word the
+ *   wortliste doesn't have.
  *
- * Source: the German MFA pronunciation dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY 4.0;
- * public/data/GERMAN-MFA-LICENSE.txt), downloaded from its pinned release and checked by SHA-256.
- * Nothing here invents a pronunciation: the build only
- * - picks one of the variants the dictionary lists (`choose`),
- * - writes MFA's allophone symbols as the inventory's phonemes (`PHONE`), and
- * - splits syllables by the maximal onset principle, with the onsets German allows taken from the
- *   dictionary itself: the consonant clusters that start its words (`legalOnsets`).
+ * Sources, nothing invented: the build picks, maps and divides what they say.
+ * - Sounds: the German MFA pronunciation dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY 4.0;
+ *   public/data/GERMAN-MFA-LICENSE.txt), its most probable variant per word. Its known reductions
+ *   and errors stay (see docs/german.md); MFA's allophone symbols become the inventory's phonemes
+ *   (`PHONE`).
+ * - Syllables and morphology: the Trennmuster wortliste (MIT, repo.or.cz/wortliste.git), in its
+ *   documented song-text style (dokumente/Trennstile.txt, "Gesangstext":
+ *   `--stil=syllabisch,keine_schwankungsfaelle`), produced by its own sprachauszug.py, which runs as
+ *   an external tool (GPL-2+; none of its code is in this repository).
+ * - The spelling's syllable boundaries move onto the sounds through a many-to-many letter-phone
+ *   alignment learned by EM on the words both sources have (tools/lib/m2m-align.ts, Jiampojamarn et
+ *   al. 2007).
+ * - Where they can't (no wortliste entry, or the boundaries don't give one vowel per syllable), the
+ *   sounds are divided by the official spelling rule applied to phones (Amtliche Regelung §110:
+ *   between vowels one consonant starts the next syllable; of several, only the last).
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { M2MAligner, type Chunk } from "./lib/m2m-align";
 
-const URL = "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-german_mfa-v3.0.0/german_mfa.dict";
-const SHA256 = "a73c24711fd29fa20e09ec133ff850a52a2759d1d79c362b4c20f12db2ff251c";
+const MFA_URL = "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-german_mfa-v3.0.0/german_mfa.dict";
+const MFA_SHA256 = "a73c24711fd29fa20e09ec133ff850a52a2759d1d79c362b4c20f12db2ff251c";
+const WL_REPO = "https://repo.or.cz/wortliste.git";
+const WL_COMMIT = "09e5221e88047e22a4cdf1aea7c59dcb13e28ed2";
+const WL_STYLE = "syllabisch,keine_schwankungsfaelle";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => {
@@ -25,13 +43,39 @@ const opt = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
-async function source(): Promise<string> {
+// ---------------------------------------------------------------- sources
+
+async function mfaDictionary(): Promise<string> {
   const local = opt("--dict");
-  const bytes = local ? readFileSync(local) : Buffer.from(await (await fetch(URL)).arrayBuffer());
+  const bytes = local ? readFileSync(local) : Buffer.from(await (await fetch(MFA_URL)).arrayBuffer());
   const sum = createHash("sha256").update(bytes).digest("hex");
-  if (sum !== SHA256) throw new Error(`german_mfa.dict: SHA-256 ${sum}, expected ${SHA256} (v3.0.0)`);
+  if (sum !== MFA_SHA256) throw new Error(`german_mfa.dict: SHA-256 ${sum}, expected ${MFA_SHA256} (v3.0.0)`);
   return bytes.toString("utf8");
 }
+
+/** The wortliste checkout at the pinned commit (cloned into ~/.cache once). */
+function wortlisteDir(): string {
+  const dir = opt("--wortliste") ?? join(homedir(), ".cache", "chimera-wortliste");
+  if (!existsSync(join(dir, ".git"))) execFileSync("git", ["clone", "-q", WL_REPO, dir], { stdio: "inherit" });
+  const head = () => execFileSync("git", ["-C", dir, "rev-parse", "HEAD"]).toString().trim();
+  if (head() !== WL_COMMIT) {
+    execFileSync("git", ["-C", dir, "fetch", "-q", "origin"], { stdio: "inherit" });
+    execFileSync("git", ["-C", dir, "checkout", "-q", WL_COMMIT], { stdio: "inherit" });
+  }
+  if (head() !== WL_COMMIT) throw new Error(`wortliste: HEAD ${head()}, expected ${WL_COMMIT}`);
+  return dir;
+}
+
+/** Song-text hyphenation of every de-1996 word, by the wortliste's own script. */
+function songTextHyphenation(dir: string): string[] {
+  const py = opt("--python") ?? "python";
+  const out = execFileSync(py, ["-X", "utf8", join(dir, "skripte/wortliste/sprachauszug.py"), `--stil=${WL_STYLE}`, join(dir, "wortliste")], {
+    maxBuffer: 1 << 28,
+  });
+  return out.toString("utf8").split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+// ---------------------------------------------------------------- phones
 
 /**
  * MFA's phone set → the inventory's. MFA writes allophones an acoustic model tells apart, the
@@ -46,110 +90,184 @@ const PHONE: Record<string, string> = {
 const VOWELS = new Set(["a", "aː", "ɛ", "eː", "ɪ", "iː", "ɔ", "oː", "ʊ", "uː", "ʏ", "yː", "œ", "øː", "ə", "ɐ", "aɪ", "aʊ", "ɔʏ"]);
 const SYLLABIC = new Set(["n̩", "l̩", "m̩"]);
 
-/** A phone that is a syllable's nucleus here: a vowel, a syllabic sonorant, and ɐ except right after
- * a vowel, where it is the vocalised r of that syllable ("Tür" [tyːɐ̯], one note). */
-function nuclei(p: string[]): boolean[] {
-  return p.map((x, i) => SYLLABIC.has(x) || (VOWELS.has(x) && !(x === "ɐ" && i > 0 && VOWELS.has(p[i - 1]))));
+const DIPHTHONGS = new Set(["aɪ", "aʊ", "ɔʏ"]);
+
+/**
+ * A phone that is a syllable's nucleus: a vowel or a syllabic sonorant. ɐ right after a vowel is
+ * either the vocalised r of that vowel's syllable ("Tür" [tyːɐ̯], one note) or a syllable of its own
+ * ("Ei-er", "Feu-er", "Auf<se-her"). Where the spelling's syllables are known, they say which
+ * (`starts`: a syllable starting at the ɐ); where not, ɐ after a diphthong is a syllable (German
+ * has no triphthong [aɪ̯ɐ̯]) and after any other vowel it isn't.
+ */
+function nuclei(p: string[], starts?: number[]): boolean[] {
+  return p.map((x, i) => {
+    if (SYLLABIC.has(x)) return true;
+    if (!VOWELS.has(x)) return false;
+    if (x !== "ɐ" || i === 0 || !VOWELS.has(p[i - 1])) return true;
+    return starts ? starts.includes(i) : DIPHTHONGS.has(p[i - 1]);
+  });
 }
 
-/** The consonant clusters that start at least `min` words: what German allows a syllable to start
- * with (Kahn 1976's criterion; Wiese 1996 ch. 3 for German). Rare loan onsets (Pneu, Szene) fall
- * under the threshold. */
-function legalOnsets(prons: string[][], min: number): Set<string> {
-  const count = new Map<string, number>();
-  for (const p of prons) {
-    const n = nuclei(p);
-    const k = n.indexOf(true);
-    if (k <= 0) continue;
-    const cluster = p.slice(0, k).join(" ");
-    count.set(cluster, (count.get(cluster) ?? 0) + 1);
-  }
-  return new Set([...count].filter(([, c]) => c >= min).map(([c]) => c));
-}
-
-/** Syllables by the maximal onset principle: between two nuclei, the longest legal onset goes to the
- * second syllable. */
-function syllabify(p: string[], onsets: Set<string>): string[][] {
+/** Syllable starts by Amtliche Regelung §110, applied to the phones: between two nuclei, one
+ * consonant starts the second syllable; of several, only the last. */
+function syllableStartsByRule(p: string[]): number[] {
   const n = nuclei(p);
   const at = n.flatMap((v, i) => (v ? [i] : []));
-  if (at.length === 0) return [p];
+  const starts: number[] = [];
+  for (let k = 1; k < at.length; k++) {
+    let first = at[k - 1] + 1;
+    if (p[first] === "ɐ" && !n[first]) first++; // a non-syllabic ɐ stays with its vowel
+    starts.push(Math.max(first, at[k] - 1 >= first ? at[k] - 1 : at[k]));
+  }
+  return starts;
+}
+
+/** Split phones at the given starts; null unless every piece has exactly one nucleus. */
+function divide(p: string[], starts: number[], fromSpelling: boolean): string[][] | null {
+  const n = nuclei(p, fromSpelling ? starts : undefined);
+  const cuts = [0, ...starts, p.length];
   const out: string[][] = [];
-  let start = 0;
-  for (let k = 0; k < at.length; k++) {
-    let end = p.length;
-    if (k + 1 < at.length) {
-      const between = p.slice(at[k] + 1, at[k + 1]).filter((x, j) => !(x === "ɐ" && j === 0));
-      const skip = at[k + 1] - at[k] - 1 - between.length; // a non-syllabic ɐ stays with its vowel
-      let take = 0;
-      for (let len = between.length; len > 0; len--) {
-        if (onsets.has(between.slice(between.length - len).join(" "))) {
-          take = len;
-          break;
-        }
-      }
-      end = at[k + 1] - take;
-      if (end < at[k] + 1 + skip) end = at[k] + 1 + skip;
-    }
-    out.push(p.slice(start, end));
-    start = end;
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const piece = p.slice(cuts[k], cuts[k + 1]);
+    if (n.slice(cuts[k], cuts[k + 1]).filter(Boolean).length !== 1) return null;
+    out.push(piece);
   }
   return out;
 }
 
-/** How to pick a variant. "top": the dictionary's most probable one. The other policies prefer,
- * among the variants listed, the one with the codified standard form of an alternation (to be
- * decided with the supervisor; see notes/). */
-interface Policy {
-  r: "top" | "vocalic";
-  ig: "top" | "ɪç";
-  schwa: "top" | "full";
+/** One syllable's IPA; an ɐ after its vowel is the non-syllabic ɐ̯ (a syllabic one starts its own). */
+const ipa = (syl: string[]): string => syl.map((x, i) => (x === "ɐ" && i > 0 && VOWELS.has(syl[i - 1]) ? "ɐ̯" : x)).join("");
+
+// ---------------------------------------------------------------- spelling
+
+const MARK = /[-·<>=.]/;
+
+/** A hyphenated word's letters (lowercase) and the letter positions where a syllable starts. */
+function parseHyphenation(h: string): { letters: string[]; starts: number[] } {
+  const letters: string[] = [];
+  const starts: number[] = [];
+  let pending = false;
+  for (const ch of h) {
+    if (MARK.test(ch)) {
+      pending = letters.length > 0;
+      continue;
+    }
+    if (pending) starts.push(letters.length);
+    pending = false;
+    letters.push(ch.toLowerCase());
+  }
+  return { letters, starts };
 }
 
-function choose(variants: { prob: number; phones: string[] }[], pol: Policy): string[] {
-  const score = (p: string[]) => {
-    let s = 0;
-    const j = p.join(" ");
-    if (pol.r === "vocalic") s += (j.match(/ɐ/g)?.length ?? 0) - (p.filter((x, i) => x === "ʁ" && !VOWELS.has(p[i + 1] ?? "")).length);
-    if (pol.ig === "ɪç") s += / ɪ ç( |$)/.test(" " + j) ? 1 : 0;
-    if (pol.schwa === "full") s -= p.filter((x) => SYLLABIC.has(x)).length;
-    return s;
-  };
-  return [...variants].sort((a, b) => score(b.phones) - score(a.phones) || b.prob - a.prob)[0].phones;
+/**
+ * Phone positions of the letter boundaries, or null when one can't be placed. A boundary inside an
+ * aligned chunk is placed only in a consonant chunk, before it: the spelling divides an
+ * ambisyllabic consonant ("Mut-ter", "Zu-cker", "Kat-ze", "sin-gen") that is one phone, and that
+ * phone starts the next syllable, as §110 places a single consonant (and as a singer moves it onto
+ * the next note).
+ */
+function phoneStarts(chunks: Chunk[], letterStarts: number[], p: string[]): { starts: number[]; inside: number } | null {
+  const out: number[] = [];
+  let inside = 0;
+  for (const s of letterStarts) {
+    const c = chunks.find((c) => c.letters[0] <= s && s < c.letters[1]);
+    if (!c) return null;
+    if (c.letters[0] < s) {
+      if (c.phones[1] === c.phones[0]) return null;
+      inside++;
+      // a vowel chunk divided by the spelling ends in a silent letter ("An<hö-hen": öh → øː):
+      // the vowel stays in the first syllable
+      const vowel = p.slice(c.phones[0], c.phones[1]).some((x) => VOWELS.has(x) || SYLLABIC.has(x));
+      out.push(vowel ? c.phones[1] : c.phones[0]);
+      continue;
+    }
+    out.push(c.phones[0]);
+  }
+  return { starts: out, inside };
 }
 
-const text = await source();
-const byWord = new Map<string, { prob: number; phones: string[] }[]>();
-for (const line of text.split("\n")) {
-  const f = line.replace(/\r$/, "").split("\t");
-  if (f.length < 6 || f[0].startsWith("[") || f[5] === "spn") continue;
-  const phones = f[5].split(" ").map((x) => PHONE[x] ?? x);
-  (byWord.get(f[0]) ?? byWord.set(f[0], []).get(f[0])!).push({ prob: Number(f[1]), phones });
+const keyOf = (w: string) => w.toLowerCase().replace(/ß/g, "ss");
+
+// ---------------------------------------------------------------- build
+
+const mfa = new Map<string, string[]>();
+{
+  const best = new Map<string, number>();
+  for (const line of (await mfaDictionary()).split("\n")) {
+    const f = line.replace(/\r$/, "").split("\t");
+    if (f.length < 6 || f[0].startsWith("[") || f[5] === "spn") continue;
+    const prob = Number(f[1]);
+    if ((best.get(f[0]) ?? -1) >= prob) continue;
+    best.set(f[0], prob);
+    mfa.set(f[0], f[5].split(" ").map((x) => PHONE[x] ?? x));
+  }
 }
 
-const policy: Policy = {
-  r: (opt("--r") as Policy["r"]) ?? "top",
-  ig: (opt("--ig") as Policy["ig"]) ?? "top",
-  schwa: (opt("--schwa") as Policy["schwa"]) ?? "top",
+const hyph = new Map<string, string>();
+for (const h of songTextHyphenation(wortlisteDir())) {
+  const k = keyOf(h.replace(/[-·<>=.]/g, ""));
+  // ß spelling over the Swiss ss one ("Straße" and "Strasse" share the key "strasse")
+  if (!hyph.has(k) || h.includes("ß")) hyph.set(k, h);
+}
+
+const both = [...mfa.keys()].filter((k) => hyph.has(k));
+const pairs: [string[], string[]][] = both.map((k) => [parseHyphenation(hyph.get(k)!).letters, mfa.get(k)!]);
+const aligner = new M2MAligner({ maxX: 3, maxY: 2, iterations: Number(opt("--iterations") ?? 10), restrict: true });
+const ll = aligner.train(pairs);
+
+const stats = {
+  mfa: mfa.size, wortliste: hyph.size, both: both.length,
+  fromSpelling: 0, insideChunkPlaced: 0, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
 };
-const chosen = new Map([...byWord].map(([w, v]) => [w, choose(v, policy)]));
-const onsets = legalOnsets([...chosen.values()], Number(opt("--min-onset") ?? 20));
-
+const failures: string[] = [];
 const out: string[] = [];
-for (const [w, p] of chosen) {
-  // the vocalised r after a vowel is written non-syllabic, as the IPA tokenizer reads it
-  const n = nuclei(p);
-  const marked = p.map((x, i) => (x === "ɐ" && !n[i] ? "ɐ̯" : x));
-  out.push(`${w}\t${syllabify(p, onsets).map((s, k, all) => {
-    const from = all.slice(0, k).reduce((a, b) => a + b.length, 0);
-    return marked.slice(from, from + s.length).join("");
-  }).join(".")}`);
+const how: string[] = [];
+for (const [k, p] of mfa) {
+  const h = hyph.get(k);
+  let syl: string[][] | null = null;
+  if (h) {
+    const { letters, starts } = parseHyphenation(h);
+    const chunks = aligner.align(letters, p);
+    const ps = chunks && phoneStarts(chunks, starts, p);
+    syl = ps && divide(p, ps.starts, true);
+    if (syl) {
+      stats.fromSpelling++;
+      if (ps!.inside) stats.insideChunkPlaced++;
+    } else {
+      if (!chunks) stats.unaligned++;
+      else if (!ps) stats.insideChunk++;
+      else stats.notOneVowel++;
+      // every 50th failure, for the report
+      if ((stats.unaligned + stats.insideChunk + stats.notOneVowel) % 50 === 0) failures.push(`${h}\t${p.join(" ")}`);
+    }
+  }
+  how.push(`${k}\t${syl ? "spelling" : h ? "rule-mismatch" : "rule-absent"}`);
+  if (!syl) {
+    syl = divide(p, syllableStartsByRule(p), false) ?? [p];
+    stats.byRule++;
+  }
+  out.push(`${k}\t${syl.map(ipa).join(".")}\t${h ?? ""}`);
 }
 out.sort();
 
-if (args.includes("--report")) {
-  console.error(`words ${chosen.size}, policy ${JSON.stringify(policy)}`);
-  console.error(`legal onsets (${onsets.size}): ${[...onsets].sort().map((o) => o.replace(/ /g, "")).join(" ")}`);
-}
 mkdirSync("public/data", { recursive: true });
 writeFileSync("public/data/german.txt.gz", gzipSync(Buffer.from(out.join("\n") + "\n", "utf8"), { level: 9 }));
 console.error(`public/data/german.txt.gz: ${out.length} words`);
+
+const report = opt("--report");
+if (report) {
+  writeFileSync(
+    report,
+    [
+      `# German lexicon build report`,
+      `EM log-likelihood per iteration: ${ll.map((x) => x.toFixed(0)).join(" ")}`,
+      `stats: ${JSON.stringify(stats, null, 1)}`,
+      `\n## most probable chunk pairs`,
+      ...aligner.table(80).map(([x, y, q]) => `${x}\t${y}\t${q.toExponential(2)}`),
+      `\n## sample of words whose spelling syllables didn't transfer`,
+      ...failures,
+    ].join("\n") + "\n",
+  );
+  writeFileSync(report.replace(/\.txt$/, "") + ".words.tsv", how.join("\n") + "\n");
+  console.error(`report: ${report}`);
+}
