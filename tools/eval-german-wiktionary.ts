@@ -2,7 +2,11 @@
  * How close the German lexicon comes to the German Wiktionary, in sounds and in stress. For
  * evaluation only: nothing from Wiktionary goes into the lexicon or into git.
  * Usage: bun tools/eval-german-wiktionary.ts [--wiktionary de-ipa.tsv] [--lexicon german.txt.gz]
- *          [--strict] [--diffs n]
+ *          [--strict] [--diffs n] [--words-out spellings.txt] [--candidate word-syllables.tsv]
+ *
+ * --words-out writes the judged words as they are spelled (the wortliste's letters, ß and capitals
+ * kept, else Wiktionary's headword), for another front end to read. --candidate then judges that
+ * front end's "spelling<TAB>ˈsyl.syl" lines on the same words instead of the lexicon.
  *
  * Source: the German Wiktionary as kaikki.org extracts it with wiktextract (Ylonen 2022, LREC),
  * under Wiktionary's licenses (CC BY-SA, GFDL). kaikki serves only its latest extract, so the run
@@ -142,23 +146,41 @@ function compose(h: string): string | null {
 }
 
 const wiki = new Map<string, string[]>();
+const headword = new Map<string, string>();
 for (const line of readFileSync(await wiktionary(), "utf8").split("\n")) {
   const [w, p] = line.split("\t");
-  if (p) (wiki.get(key(w)) ?? wiki.set(key(w), []).get(key(w))!).push(p.trim());
+  if (!p) continue;
+  (wiki.get(key(w)) ?? wiki.set(key(w), []).get(key(w))!).push(p.trim());
+  if (!headword.has(key(w)) || w.includes("ß")) headword.set(key(w), w);
 }
+const spelled = (k: string, h: string | undefined) => (h ? h.replace(/[-·<>=.]/g, "") : headword.get(k) ?? k);
 
 const kind = (h: string | undefined) =>
   !h ? "no hyphenation" : /=/.test(h) ? "compound" : /</.test(h) ? "prefixed" : />/.test(h) ? "suffixed" : "simplex";
-const entries: [string, string, string][] = []; // group, key, our syllables
-for (const [k, [syl, h]] of words) if (wiki.has(k)) entries.push([`MFA words, ${kind(h)}`, k, syl]);
+const entries: [string, string, string, string][] = []; // group, key, our syllables, spelling
+for (const [k, [syl, h]] of words) if (wiki.has(k)) entries.push([`MFA words, ${kind(h)}`, k, syl, spelled(k, h)]);
 for (const [k, h] of compounds) {
   const syl = wiki.has(k) && compose(h);
-  if (syl) entries.push(["compounds MFA lacks, composed", k, syl]);
+  if (syl) entries.push(["compounds MFA lacks, composed", k, syl, spelled(k, h)]);
 }
+const wordsOut = opt("--words-out");
+if (wordsOut) await Bun.write(wordsOut, entries.map((e) => e[3]).join("\n") + "\n");
+const candidate = new Map<string, string>();
+if (opt("--candidate"))
+  for (const line of readFileSync(opt("--candidate")!, "utf8").split("\n")) {
+    const [w, syl] = line.split("\t");
+    if (w && syl !== undefined) candidate.set(w, syl);
+  }
+let missing = 0;
 
 const nDiffs = Number(opt("--diffs") ?? 0);
 const table = new Map<string, { n: number; same: number; edits: number; len: number; sn: number; sok: number; diffs: string[] }>();
-for (const [group, k, syl] of entries) {
+for (const [group, k, lexSyl, spelling] of entries) {
+  const syl = opt("--candidate") ? candidate.get(spelling) : lexSyl;
+  if (syl === undefined) {
+    missing++;
+    continue;
+  }
   const g = table.get(group) ?? table.set(group, { n: 0, same: 0, edits: 0, len: 0, sn: 0, sok: 0, diffs: [] }).get(group)!;
   const refs = wiki.get(k)!;
   const a = norm(syl);
@@ -185,4 +207,5 @@ for (const [group, g] of [...table].sort()) {
   if (group.startsWith("MFA")) for (const f of ["n", "same", "sn", "sok"] as const) total[f] += g[f];
   if (g.diffs.length) console.log(g.diffs.map((d) => "    " + d).join("\n"));
 }
+if (missing) console.log(`(${missing} words missing from the candidate)`);
 console.log(`MFA words, all\t${total.n}\t${pct(total.same, total.n)}\t\t${total.sn}\t${pct(total.sok, total.sn)}`);
