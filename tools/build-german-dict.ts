@@ -135,6 +135,68 @@ function divide(p: string[], starts: number[], fromSpelling: boolean): string[][
   return out;
 }
 
+const GLIDES = new Set(["ɪ", "ʊ", "ʏ"]);
+
+/**
+ * The spelling's syllables where they don't give one vowel each, repaired piece by piece, so the
+ * rest of the word keeps the spelling's boundaries (and with them its morpheme boundaries:
+ * "Kunst=stof-fe" stays kʊnst.ʃtɔf where §110 on the whole word gave kʊnstʃ.tɔf):
+ * - a piece without a vowel (MFA's glide for a spelled vowel, "Ba-si-li-us" [ziːl.jʊs], or a
+ *   dropped vowel, "stof-fe" [ʃtɔf]) is shared by §110: its last consonant starts the next piece,
+ *   the others end the one before;
+ * - in a piece with two, a short high vowel right before another vowel is the non-syllabic glide
+ *   the spelling's one syllable says it is ("-tion" [tsɪ̯oːn], "spe-zial" [tsɪ̯aːl]);
+ * - a piece with two vowels still is divided by §110.
+ */
+function repair(p: string[], starts: number[], tally: Record<string, number>): string[][] {
+  const n = nuclei(p, starts);
+  const cuts = [0, ...starts, p.length];
+  let pieces: { ph: string[]; nu: boolean[] }[] = [];
+  for (let k = 0; k + 1 < cuts.length; k++) pieces.push({ ph: p.slice(cuts[k], cuts[k + 1]), nu: n.slice(cuts[k], cuts[k + 1]) });
+  const count = (x: { nu: boolean[] }) => x.nu.filter(Boolean).length;
+  for (let k = 0; k < pieces.length && pieces.length > 1; ) {
+    if (count(pieces[k]) > 0) {
+      k++;
+      continue;
+    }
+    tally.merged++;
+    const { ph, nu } = pieces[k];
+    // §110: the last consonant starts the next piece, the others end the one before
+    const toNext = k + 1 < pieces.length ? (k === 0 ? ph.length : 1) : 0;
+    const keep = ph.length - toNext;
+    if (k > 0) {
+      pieces[k - 1].ph.push(...ph.slice(0, keep));
+      pieces[k - 1].nu.push(...nu.slice(0, keep));
+    }
+    if (toNext) {
+      pieces[k + 1].ph.unshift(...ph.slice(keep));
+      pieces[k + 1].nu.unshift(...nu.slice(keep));
+    }
+    pieces.splice(k, 1);
+  }
+  const out: string[][] = [];
+  for (const piece of pieces) {
+    const ph = [...piece.ph];
+    const nu = [...piece.nu];
+    if (count({ nu }) > 1)
+      for (let i = 0; i + 1 < ph.length; i++)
+        if (nu[i] && nu[i + 1] && GLIDES.has(ph[i])) {
+          ph[i] += "\u032f";
+          nu[i] = false;
+          tally.glide++;
+        }
+    if (count({ nu }) > 1) {
+      tally.splitInside++;
+      const at = nu.flatMap((v, i) => (v ? [i] : []));
+      const cut = [0];
+      for (let j = 1; j < at.length; j++) cut.push(at[j] - 1 > at[j - 1] ? at[j] - 1 : at[j]);
+      cut.push(ph.length);
+      for (let j = 0; j + 1 < cut.length; j++) out.push(ph.slice(cut[j], cut[j + 1]));
+    } else out.push(ph);
+  }
+  return out;
+}
+
 /** One syllable's IPA; an ɐ after its vowel is the non-syllabic ɐ̯ (a syllabic one starts its own). */
 const ipa = (syl: string[]): string => syl.map((x, i) => (x === "ɐ" && i > 0 && VOWELS.has(syl[i - 1]) ? "ɐ̯" : x)).join("");
 
@@ -217,7 +279,7 @@ const ll = aligner.train(pairs);
 
 const stats = {
   mfa: mfa.size, wortliste: hyph.size, both: both.length,
-  fromSpelling: 0, insideChunkPlaced: 0, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
+  fromSpelling: 0, insideChunkPlaced: 0, repaired: 0, lastRepaired: 0, repair: { merged: 0, glide: 0, splitInside: 0 }, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
 };
 const failures: string[] = [];
 const out: string[] = [];
@@ -236,12 +298,17 @@ for (const [k, p] of mfa) {
     } else {
       if (!chunks) stats.unaligned++;
       else if (!ps) stats.insideChunk++;
-      else stats.notOneVowel++;
+      else {
+        stats.notOneVowel++;
+        syl = repair(p, ps.starts, stats.repair);
+        stats.repaired++;
+      }
       // every 50th failure, for the report
       if ((stats.unaligned + stats.insideChunk + stats.notOneVowel) % 50 === 0) failures.push(`${h}\t${p.join(" ")}`);
     }
   }
-  how.push(`${k}\t${syl ? "spelling" : h ? "rule-mismatch" : "rule-absent"}`);
+  how.push(`${k}\t${!h ? "rule-absent" : !syl ? "rule-unaligned" : stats.lastRepaired === stats.repaired ? "spelling" : "spelling-repaired"}`);
+  stats.lastRepaired = stats.repaired;
   if (!syl) {
     syl = divide(p, syllableStartsByRule(p), false) ?? [p];
     stats.byRule++;
