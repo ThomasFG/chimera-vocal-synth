@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { CompoundSplitter } from "./lib/de-compound";
 import { M2MAligner, type Chunk } from "./lib/m2m-align";
 
 const MFA_URL = "https://github.com/MontrealCorpusTools/mfa-models/releases/download/dictionary-german_mfa-v3.0.0/german_mfa.dict";
@@ -279,13 +280,18 @@ const ll = aligner.train(pairs);
 
 const stats = {
   mfa: mfa.size, wortliste: hyph.size, both: both.length,
-  fromSpelling: 0, insideChunkPlaced: 0, repaired: 0, lastRepaired: 0, repair: { merged: 0, glide: 0, splitInside: 0 }, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
+  split: 0, fromSpelling: 0, insideChunkPlaced: 0, repaired: 0, lastRepaired: 0, repair: { merged: 0, glide: 0, splitInside: 0 }, unaligned: 0, insideChunk: 0, notOneVowel: 0, byRule: 0,
 };
 const failures: string[] = [];
 const out: string[] = [];
 const how: string[] = [];
+const splitter = new CompoundSplitter(hyph.values());
 for (const [k, p] of mfa) {
-  const h = hyph.get(k);
+  const known = hyph.get(k);
+  // a word the wortliste lacks, made of constituents its compounds have
+  const parts = known ? null : splitter.split(k);
+  const h = known ?? parts?.join("=");
+  if (parts) stats.split++;
   let syl: string[][] | null = null;
   if (h) {
     const { letters, starts } = parseHyphenation(h);
@@ -307,7 +313,7 @@ for (const [k, p] of mfa) {
       if ((stats.unaligned + stats.insideChunk + stats.notOneVowel) % 50 === 0) failures.push(`${h}\t${p.join(" ")}`);
     }
   }
-  how.push(`${k}\t${!h ? "rule-absent" : !syl ? "rule-unaligned" : stats.lastRepaired === stats.repaired ? "spelling" : "spelling-repaired"}`);
+  how.push(`${k}\t${parts ? "split-" : ""}${!h ? "rule-absent" : !syl ? "rule-unaligned" : stats.lastRepaired === stats.repaired ? "spelling" : "spelling-repaired"}`);
   stats.lastRepaired = stats.repaired;
   if (!syl) {
     syl = divide(p, syllableStartsByRule(p), false) ?? [p];
