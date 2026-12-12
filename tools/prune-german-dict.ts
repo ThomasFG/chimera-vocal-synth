@@ -3,8 +3,9 @@
  * compound's line goes when what the front end reads without it is as good:
  * - the same reading (the splitter rebuilds the compound from the same constituents), or
  * - by German Wiktionary, the reading without it (the splitter's, else the spelling rules') is as
- *   close in sounds and has its stress as right (tools/lib/de-wiktionary.ts `judge`). Words
- *   Wiktionary lacks keep their line unless the reading is the same.
+ *   close in sounds and has its stress as right (tools/lib/de-wiktionary.ts `judge`), both to the
+ *   nearest of its transcriptions and to its first, the standard one where it adds a regional
+ *   variant. Words Wiktionary lacks keep their line unless the reading is the same.
  * A compound whose sounds are its constituents' (composed as the runtime composes them) keeps only
  * its decomposition. A constituent the splitter or a kept compound needs keeps its sounds as an
  * "@" line when its word's line goes. The splitter's counts ("<" ">" "#" lines) were made over the
@@ -104,9 +105,13 @@ for (const [k] of entries) {
   const refs = wiki.get(k);
   if (!refs) continue;
   judged.inWiktionary++;
+  // as close to any of Wiktionary's transcriptions, and to its first, the standard one where it
+  // lists a regional variant too (Schwierigkeiten [ç] before [k], which the rules read)
   const a = judge(withLine, refs);
   const b = judge(without, refs);
-  if (b.edits <= a.edits && score(b.stress) >= score(a.stress)) drop.set(k, "as good");
+  const a1 = judge(withLine, refs.slice(0, 1));
+  const b1 = judge(without, refs.slice(0, 1));
+  if (b.edits <= a.edits && score(b.stress) >= score(a.stress) && b1.edits <= a1.edits && score(b1.stress) >= score(a1.stress)) drop.set(k, "as good");
   else judged.betterWith++;
 }
 

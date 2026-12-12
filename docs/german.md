@@ -30,13 +30,13 @@ grapheme rules plus a short list of frequent words ([What the rules do](#what-th
 3. **Anything else**: the spelling rules.
 
 It lists only what the other two don't read as well: of the 316,753 words and compounds the build
-makes, 184,133 go (see "Building it"), so `public/data/german.txt.gz` is 1.8 MB and 179,007
+makes, 183,364 go (see "Building it"), so `public/data/german.txt.gz` is 1.8 MB and 179,526
 lines. A compound's first constituent carries the primary stress, the others a secondary one. In
 Sing, each syllable shows the spelling the wortliste gives it (`Stra-ßen-bahn`).
 
 **In the page** it is fetched when German is chosen, and sent to the engine in pieces of whole
 lines. The engine keeps the text as it came, one block, with a sorted index of line offsets per
-kind of line: 9.5 MB of wasm memory and 0.15 s to load (bun on a desktop). A map of strings per
+kind of line: 9.6 MB of wasm memory and under 0.2 s to load (bun on a desktop). A map of strings per
 line took 67 MB and 0.7 s, and one 10 MB string sent at once left its copies' high-water mark in
 the page's memory, which never shrinks.
 
@@ -73,7 +73,7 @@ write differently) / stress on the same syllable, of what the engine says
 
 | Words | | the rules alone | the full lexicon | as shipped |
 |---|---|---|---|---|
-| the build's words | 91,496 | 37.6 % / 77.9 % | 80.0 % / 86.6 % | 84.5 % / 89.1 % |
+| the build's words | 91,496 | 37.6 % / 77.9 % | 80.0 % / 86.6 % | 84.5 % / 88.8 % |
 | every one-word headword | 832,508 | 30.2 % / 75.0 % | 49.8 % / 77.3 % | 50.3 % / 77.6 % |
 
 "As shipped" chose per word, by Wiktionary itself, between the lexicon's line and the reading
@@ -103,7 +103,9 @@ ends in `s` before one starting with `sch` takes [ʃ] from the compounds it is c
 2. `bun tools/prune-german-dict.ts` reads every word and compound with the runtime itself, with
    and without its line, and drops the line when the reading without it is the same (112,029:
    compounds the splitter rebuilds), or, for a word Wiktionary has, is as close in sounds with its
-   stress as right (72,104 of 103,677). A compound whose sounds are its constituents' keeps only
+   stress as right (71,335 of 103,677), both to the nearest of Wiktionary's transcriptions and to
+   its first: where it adds a regional variant, the standard one decides (`Schwierigkeiten` keeps
+   [ç]; the rules read the variant [k]). A compound whose sounds are its constituents' keeps only
    its decomposition, a constituent the splitter needs keeps its sounds as an "@" line, and the
    splitter's counts stay as step 1 made them. It then checks with the runtime that every word
    reads as decided (and 68,876 words no line lists as before), or writes nothing.
