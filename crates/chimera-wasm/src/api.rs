@@ -137,7 +137,12 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.mandarin.load(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
+        // the German lexicon, all at once or in pieces of whole lines (each call adds to it); `size`,
+        // with the first piece: the whole text's bytes
         "deLoad" => {
+            if let Some(n) = arg::<Option<usize>>(req, "size")? {
+                st.german.reserve(n);
+            }
             st.german.load(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }

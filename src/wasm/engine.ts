@@ -153,9 +153,14 @@ export class MandarinLexicon {
 }
 
 /**
- * The German front end's lexicon (sounds, syllables and stress of words and compounds; 2.6 MB),
- * fetched once when German is chosen. Until it loads, German reads by its spelling rules.
+ * The German front end's lexicon (sounds, syllables and stress of words and compounds; 1.8 MB),
+ * fetched once when German is chosen. Until it loads, German reads by its spelling rules. It goes
+ * to the engine in pieces of whole lines: one 6 MB string was copied three times on the way in
+ * (JSON, its parse, the argument), and wasm memory never shrinks back.
  */
+/** The German lexicon's pieces, in characters (whole lines). */
+const PIECE = 1 << 19;
+
 export class GermanLexicon {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
@@ -169,7 +174,13 @@ export class GermanLexicon {
     if (this.loading) return this.loading;
     this.loading = fetchGzText(url).then(
       (text) => {
-        call("deLoad", { text });
+        const size = new TextEncoder().encode(text).length;
+        for (let at = 0; at < text.length; ) {
+          const end = text.indexOf("\n", at + PIECE);
+          const next = end < 0 ? text.length : end + 1;
+          call("deLoad", at === 0 ? { text: text.slice(at, next), size } : { text: text.slice(at, next) });
+          at = next;
+        }
         this.isLoaded = true;
       },
       (e) => {
