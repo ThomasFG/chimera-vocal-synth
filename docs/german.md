@@ -53,7 +53,10 @@ the penult, and past a schwa penult the syllable before it.
 
 **What the engine gets.** The inventory has no [ʏ] and no [ɔʏ]: they are sung as [y] and [ɔɪ], as
 the rules sing them. The syllabic [n̩ l̩ m̩] are said [ən əl əm] (the IPA tokenizer drops the
-syllabic mark, and the syllable went with it). As in the rules, function words take no stress,
+syllabic mark, and the syllable went with it). The non-syllabic [ɪ̯ ʏ̯] before a vowel are said
+[j] (`spezial`, `Nation`), and [ʊ̯] (`Guano`, `Linguist`) the shared inventory's [w], which no German
+sound otherwise uses: the tokenizer drops that mark too, and the glide was a vowel of its own that took
+the stress. As in the rules, function words take no stress,
 and a vowel-initial word starts with [ʔ].
 
 **How close it is.** `tools/eval-german-wiktionary.ts` compares with the German Wiktionary (the

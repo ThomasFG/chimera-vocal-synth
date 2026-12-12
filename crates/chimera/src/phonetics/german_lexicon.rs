@@ -194,9 +194,14 @@ fn reading(syllables: Vec<String>, h: &str) -> Reading {
 /// The lexicon's IPA in the engine's inventory: the lax [ʏ] as [y] and [ɔʏ] as [ɔɪ] until the
 /// inventory has them (as the spelling rules sing them), and the syllabic [n̩ l̩ m̩] as [ən əl əm]:
 /// the IPA tokenizer drops the syllabic mark, and the syllable with it ("abgeben" [ˈap.geː.bn̩]
-/// was two syllables).
+/// was two syllables). The non-syllabic [ɪ̯ ʏ̯] before a vowel are said as [j] and [ʊ̯] as the
+/// shared inventory's [w]: the tokenizer drops that mark too, and the glide became a syllable of its
+/// own that took the word's stress ("spezial" [ʃpeː.ˈtsɪ̯aːl] was spetsˈɪal).
 pub fn engine_ipa(syllable: &str) -> String {
     syllable
+        .replace("ɪ\u{32F}", "j")
+        .replace("ʏ\u{32F}", "j")
+        .replace("ʊ\u{32F}", "w")
         .replace("ɔʏ", "ɔɪ")
         .replace('ʏ', "y")
         .replace("n\u{329}", "ən")
@@ -254,5 +259,7 @@ mod tests {
         assert_eq!(engine_ipa("ˈap.geː.bn\u{329}"), "ˈap.geː.bən");
         assert_eq!(engine_ipa("ˈhɔʏ.zɐ"), "ˈhɔɪ.zɐ");
         assert_eq!(engine_ipa("ˈbʁʏ.kə"), "ˈbʁy.kə");
+        assert_eq!(engine_ipa("ʃpeː.ˈts\u{26A}\u{32F}aːl"), "ʃpeː.ˈtsjaːl");
+        assert_eq!(engine_ipa("ˈg\u{28A}\u{32F}aː.nɔ"), "ˈgwaː.nɔ");
     }
 }

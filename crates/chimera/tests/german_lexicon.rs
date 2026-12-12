@@ -66,7 +66,7 @@ fn it_reads_what_the_spelling_does_not_tell() {
 #[test]
 fn stressed_prefixoids_and_a_schwa_penult() {
     // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< super< take it; past a schwa penult
-    // it goes back (533bca6 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
+    // it goes back (2817387 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
     assert_eq!(syl("Rückseite"), "ˈʁʏk.saɪ.tə");
     assert_eq!(syl("Hochhaus"), "ˈhoːx.haʊs");
     assert_eq!(syl("Tiefland"), "ˈtiːf.lant");
@@ -141,6 +141,20 @@ fn syllables_the_supervisor_corrected() {
     // and a glide is no syllable of its own
     assert_eq!(syl("spezial"), "ʃpeː.ˈtsɪ\u{32f}aːl");
     assert_eq!(syl("Regionalismus"), "ʁɛ.gɪ\u{32f}ɔ.naː.ˈlɪs.mʊs");
+}
+
+#[test]
+fn a_glide_is_no_syllable_for_the_engine_either() {
+    // the tokenizer drops the non-syllabic mark: [ɪ̯] was a vowel of its own and took the stress
+    // (spezial was spetsˈɪal); [ɪ̯] is said as [j], [ʊ̯] as the shared inventory's [w]
+    assert_eq!(w("spezial"), "ʃpeːtsjˈaːl");
+    assert_eq!(w("Idiot"), "ʔɪdjˈoːt");
+    assert_eq!(w("Guano"), "gwˈaːnɔ");
+    // sung, the note is held on the vowel after the glide
+    let s = sung("spezial");
+    assert_eq!(s.len(), 2);
+    assert_eq!(s[1].nucleus.ipa, "a");
+    assert_eq!(s[1].onset.iter().map(|x| x.ipa.as_str()).collect::<Vec<_>>(), ["ts", "j"]);
 }
 
 #[test]
