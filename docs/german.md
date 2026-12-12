@@ -46,7 +46,7 @@ each syllable shows the spelling the wortliste gives it (`Stra-ßen-bahn`).
 
 **Stress** comes from the wortliste's morphology (`tools/lib/de-stress.ts`): a compound's first
 constituent; a stressed prefix (the verb particles, the stressed nominal prefixes, the prefixoids
-`hoch rück ober neben tief`, and `durch über um unter wider wieder hinter voll`, which are stressed
+`hoch rück ober neben tief super`, and `durch über um unter wider wieder hinter voll`, which are stressed
 in nouns and separable verbs); otherwise the stem, by Féry (1998, "German word stress in Optimality
 Theory"): final schwa syllables are outside it, a superheavy final syllable takes the stress, else
 the penult, and past a schwa penult the syllable before it.

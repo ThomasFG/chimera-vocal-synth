@@ -65,11 +65,12 @@ fn it_reads_what_the_spelling_does_not_tell() {
 
 #[test]
 fn stressed_prefixoids_and_a_schwa_penult() {
-    // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< take it; past a schwa penult
+    // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< super< take it; past a schwa penult
     // it goes back (533bca6 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
     assert_eq!(syl("Rückseite"), "ˈʁʏk.saɪ.tə");
     assert_eq!(syl("Hochhaus"), "ˈhoːx.haʊs");
     assert_eq!(syl("Tiefland"), "ˈtiːf.lant");
+    assert_eq!(syl("Supermarkt"), "ˈzuː.pɐ.maʁkt"); // was zuː.pɐ.ˈmaʁkt
     assert_eq!(syl("Schilderung"), "ˈʃɪl.də.ʁʊŋ");
     assert_eq!(syl("wackelig"), "ˈva.kə.lɪç");
 }

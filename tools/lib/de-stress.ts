@@ -31,7 +31,7 @@ const STRESSED = new Set(
     "wider wieder zu zurück zusammen durch über unter voll miss after erz heraus herein herum herunter " +
     "hinaus hinein hinunter voran voraus vorbei vorüber entgegen " +
     // native prefixoids and English particles the wortliste marks as prefixes
-    "hoch rück ober neben tief außer inner für selb zwie rein aber out off over").split(" "),
+    "hoch rück ober neben tief außer inner für selb zwie rein aber out off over super").split(" "),
 );
 
 export class Stress {
