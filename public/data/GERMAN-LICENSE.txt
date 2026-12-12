@@ -1,4 +1,5 @@
-public/data/german.txt.gz is built by tools/build-german-dict.ts from two sources:
+public/data/german.txt.gz is built by tools/build-german-dict.ts and tools/prune-german-dict.ts
+from two sources:
 
 1. German MFA dictionary v3.0.0, by Michael McAuliffe and Morgan Sonderegger (2024), Montreal
    Forced Aligner, https://mfa-models.readthedocs.io/
@@ -7,7 +8,9 @@ public/data/german.txt.gz is built by tools/build-german-dict.ts from two source
    licensed under Creative Commons Attribution 4.0 International (CC BY 4.0, full text below).
    Changes: each word's most probable pronunciation only, its phones mapped to IPA ([tʰ] as [t],
    the [ç] it writes for a spelled h before [iː ɪ] as [h]), divided into syllables and given word stress (from the
-   wortliste below), and compounds the dictionary lacks composed from its words.
+   wortliste below), and compounds the dictionary lacks composed from its words; then only the
+   entries kept that the front end's compound splitter and spelling rules don't read as well
+   (judged against German Wiktionary: no Wiktionary transcription is copied into the file).
 
 2. The Trennmuster wortliste (German hyphenation word list), https://repo.or.cz/wortliste.git,
    commit 09e5221e88047e22a4cdf1aea7c59dcb13e28ed2, its song-lyrics style

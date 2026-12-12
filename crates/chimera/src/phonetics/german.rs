@@ -590,7 +590,21 @@ pub fn word(typed: &str) -> Vec<Segment> {
 /// One word, as typed, to segments with stress: the lexicon's reading, else the rules'.
 pub fn word_with(typed: &str, lex: &GermanLexicon) -> Vec<Segment> {
     let letters: String = typed.chars().filter(|c| is_letter(*c)).collect();
-    let Some(r) = lex.read(&letters) else { return word(typed) };
+    word_reading(typed, lex.read(&letters))
+}
+
+/// A word's readings, as typed: with its own line in the lexicon, and without it (the build's
+/// pruning compares the two; None: the rules read it).
+pub fn lexicon_readings(typed: &str, lex: &GermanLexicon) -> (Option<Reading>, Option<Reading>) {
+    let letters: String = typed.chars().filter(|c| is_letter(*c)).collect();
+    (lex.read(&letters), lex.read_without_entry(&letters))
+}
+
+/// One word, as typed, to segments with stress from a given reading of the lexicon (None: the
+/// rules'). The build compares a word's line with what it reads without it.
+pub fn word_reading(typed: &str, r: Option<Reading>) -> Vec<Segment> {
+    let letters: String = typed.chars().filter(|c| is_letter(*c)).collect();
+    let Some(r) = r else { return word(typed) };
     let lower: String = letters.chars().map(de_lower).collect();
     let mut segs = lexicon_segments(&r.syllables.concat());
     if is_function_word(&lower) {

@@ -43,7 +43,7 @@ fn main() {
     for f in &files {
         let rel = f.strip_prefix(&dist).unwrap().to_string_lossy().replace('\\', "/");
         // the plugin's Rust does the lyrics, so the page never fetches the dictionary; nor the
-        // German lexicon, as the plugin's page has no language choice (2.6 MB)
+        // German lexicon, as the plugin's page has no language choice (1.8 MB)
         if rel.ends_with(".map") || rel.starts_with("shows/") || rel == "data/cmudict.txt.gz" || rel == "data/german.txt.gz" {
             continue;
         }

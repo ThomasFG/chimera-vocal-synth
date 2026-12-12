@@ -1,16 +1,20 @@
 /**
  * Build the German front end's lexicon shipped to the browser (and read by the CLI).
  * Usage: bun tools/build-german-dict.ts [--dict german_mfa.dict] [--wortliste dir] [--report file]
- * Output: public/data/german.txt.gz, one entry per line:
+ *          [--out target/german/full.txt.gz]
+ * Step 1 of 2: the full lexicon; tools/prune-german-dict.ts then keeps what the splitter and the
+ * spelling rules don't read as well, into public/data/german.txt.gz (`bun run build:german` runs both).
+ * Output, one entry per line, sorted:
  * - "wort<TAB>faː.tɐ<TAB>Va-ter": an MFA word: the pronunciation in the inventory's IPA, one syllable (one sung
  *   note) per ".", long vowels with ː; then the spelling as the wortliste hyphenates it for song
  *   texts, with its morphology marks (< prefix, > suffix, = compound), or empty for a word the
  *   wortliste doesn't have.
- * - "<TAB><TAB>Wind=en<.er-gi-.en": a compound MFA lacks, only its decomposition (the word is its
- *   letters, lowercase, ß as ss). Its sounds are its constituents' syllables joined: each one's
- *   "@" line, or else the word spelled so.
+ * - "windenergien<TAB><TAB>Wind=en<.er-gi-.en": a compound MFA lacks, only its decomposition. Its
+ *   sounds are its constituents' syllables joined: each one's "@" line, or else the word spelled so.
  * - "@energien<TAB>ɛ.nɛʁ.giː.ən<TAB>en<.er-gi-.en": a constituent whose sounds differ from its MFA
  *   word's (a linking element, "@arbeits"), or that has none.
+ * - "<arbeits<TAB>1234<TAB>Ar-beits", ">platz<TAB>567<TAB>platz": the splitter's modifiers and heads,
+ *   counted over every compound above; "#longest_compound<TAB>n".
  *
  * Sources, nothing invented: the build picks, maps and divides what they say.
  * - Sounds: the German MFA pronunciation dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY 4.0;
@@ -36,7 +40,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { CompoundSplitter } from "./lib/de-compound";
 import { Stress, hyphenPieces } from "./lib/de-stress";
@@ -478,7 +482,7 @@ for (const [k, h] of hyph) {
     continue;
   }
   lacking.composable++;
-  out.push(`\t\t${h}`); // the word is the hyphenation's letters: no key, 0.65 MB less
+  out.push(`${k}\t\t${h}`);
   keys.forEach((key, i) => {
     if (constituents.has(key) || mfa.get(key)?.join(" ") === sounds[i]) return;
     const p = sounds[i].split(" ");
@@ -488,11 +492,36 @@ for (const [k, h] of hyph) {
 lacking.constituents = constituents.size;
 out.push(...constituents.values());
 
+// the splitter's constituents, counted over every compound written here (as
+// src/phonetics/german_lexicon.rs reads them), and the longest compound: the reduced lexicon keeps
+// these lines, so the splitter splits as it does with every compound loaded
+out.sort();
+const MARKS = /[-·<>=.]/g;
+const lineKey = (h: string) => h.replace(MARKS, "").toLowerCase().replace(/ß/g, "ss");
+const counted = { "<": new Map<string, [number, string]>(), ">": new Map<string, [number, string]>() };
+let longestCompound = 0;
+for (const line of out) {
+  const [w, , h] = line.split("\t");
+  if (w.startsWith("@") || !h?.includes("=")) continue;
+  longestCompound = Math.max(longestCompound, [...lineKey(h)].length);
+  const names = h.split("=").map((p) => p.replace(/^>+/, "")).filter(Boolean);
+  names.forEach((p, i) => {
+    const k = lineKey(p);
+    if ([...k].length < 3) return;
+    const m = counted[i + 1 < names.length ? "<" : ">"];
+    const e = m.get(k);
+    if (e) e[0]++;
+    else m.set(k, [1, p]);
+  });
+}
+for (const [mark, m] of Object.entries(counted)) for (const [k, [n, p]] of m) out.push(`${mark}${k}\t${n}\t${p}`);
+out.push(`#longest_compound\t${longestCompound}`);
 out.sort();
 
-mkdirSync("public/data", { recursive: true });
-writeFileSync("public/data/german.txt.gz", gzipSync(Buffer.from(out.join("\n") + "\n", "utf8"), { level: 9 }));
-console.error(`public/data/german.txt.gz: ${out.length} words`);
+const OUT = opt("--out") ?? "target/german/full.txt.gz";
+mkdirSync(dirname(OUT), { recursive: true });
+writeFileSync(OUT, gzipSync(Buffer.from(out.join("\n") + "\n", "utf8"), { level: 9 }));
+console.error(`${OUT}: ${out.length} lines`);
 
 const report = opt("--report");
 if (report) {

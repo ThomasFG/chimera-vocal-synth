@@ -1,21 +1,27 @@
 //! The German pronunciation lexicon (`public/data/german.txt.gz`, built by
-//! `tools/build-german-dict.ts`): sounds from the Montreal Forced Aligner's german_mfa dictionary
-//! (CC BY 4.0), syllables and morphology from the Trennmuster wortliste (MIT), stress from that
-//! morphology and Féry (1998). The page fetches it when German is chosen; until then, and for the
-//! words it can't read, the spelling rules in `german.rs` read German.
+//! `tools/build-german-dict.ts`, then reduced by `tools/prune-german-dict.ts`): sounds from the
+//! Montreal Forced Aligner's german_mfa dictionary (CC BY 4.0), syllables and morphology from the
+//! Trennmuster wortliste (MIT), stress from that morphology and Féry (1998). The page fetches it
+//! when German is chosen; until then, and for the words it doesn't list, the splitter below and
+//! then the spelling rules in `german.rs` read German.
 //!
-//! Lines, tab-separated:
+//! Lines, tab-separated, each kind sorted by its key:
 //! - `wort  ˈsyl.syl  Hyph-en<a=tion`: a word; the hyphenation is empty when the wortliste lacks it.
-//! - `  (empty)  (empty)  Kom-po=si-tum`: a wortliste compound MFA lacks, composed from its
-//!   constituents; its key is the hyphenation's letters.
-//! - `@kon-sti  ˈsyl  Kon-sti`: a constituent whose sounds in compounds differ from its word's.
+//! - `kompositum  (empty)  Kom-po=si-tum`: a compound composed from its constituents.
+//! - `@kon-sti  ˈsyl  Kon-sti`: a constituent's sounds in compounds (where they differ from its
+//!   word's, or where its word isn't listed).
+//! - `<modifier  count  Hyph` and `>head  count  Hyph`: the splitter's constituents, counted over
+//!   every compound the build knew, before the lexicon was reduced to what the splitter and the
+//!   rules don't already read as well.
+//! - `#longest_compound  n`: the longest of those compounds, in letters.
 //!
-//! A word is looked up by its letters, lowercase, `ß` as `ss` (as MFA writes its words); then as a
-//! written compound; then split into the constituents of the wortliste's own compounds (modifiers,
-//! linking elements included, then one head; the fewest parts, then the most frequent). A compound
-//! takes its first constituent's stress as primary, the others' as secondary.
-
-use std::collections::HashMap;
+//! A word is looked up by its letters, lowercase, `ß` as `ss` (as MFA writes its words); else split
+//! into the constituents of the wortliste's compounds (modifiers, linking elements included, then
+//! one head; the fewest parts, then the most frequent). A compound takes its first constituent's
+//! stress as primary, the others' as secondary.
+//!
+//! The text is kept as it came, one block (the page sends it in pieces), with an index of line
+//! offsets per kind searched by bisection: a map of strings per line took 67 MB in the page.
 
 use crate::math;
 
@@ -28,23 +34,16 @@ pub struct Reading {
     pub pieces: Option<Vec<String>>,
 }
 
-#[derive(Default)]
-struct Constituent {
-    hyph: String,
-    count: u32,
-}
-
 /// The lexicon; empty until [`GermanLexicon::load`].
 #[derive(Default)]
 pub struct GermanLexicon {
-    /// key → (syllables, hyphenation)
-    words: HashMap<String, (String, String)>,
-    /// constituent key → its syllables in compounds, where they differ from its word's
-    parts: HashMap<String, String>,
-    /// compound key → its hyphenation
-    compounds: HashMap<String, String>,
-    modifiers: HashMap<String, Constituent>,
-    heads: HashMap<String, Constituent>,
+    text: String,
+    /// line offsets in `text`, each kind sorted by key: words and compounds, "@" constituents'
+    /// sounds, the splitter's modifiers and heads
+    entries: Vec<u32>,
+    parts: Vec<u32>,
+    modifiers: Vec<u32>,
+    heads: Vec<u32>,
     /// the longest constituent and the longest compound, in letters: the splitter looks no further
     /// (a pasted run of 100,000 letters took minutes)
     longest_part: usize,
@@ -71,52 +70,78 @@ fn pieces(h: &str) -> Vec<String> {
     h.split(MARKS).filter(|p| !p.is_empty()).map(str::to_string).collect()
 }
 
+/// The line starting at `at` (without its newline).
+fn line_at(text: &str, at: u32) -> &str {
+    let rest = &text[at as usize..];
+    &rest[..rest.find('\n').unwrap_or(rest.len())]
+}
+
+/// A line's three fields; a kind's mark ("@" "<" ">") is not part of the key.
+fn fields(line: &str) -> (&str, &str, &str) {
+    let line = line.strip_prefix(['@', '<', '>']).unwrap_or(line);
+    let mut f = line.splitn(3, '\t');
+    (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""))
+}
+
+fn key_at(text: &str, at: u32) -> &str {
+    fields(line_at(text, at)).0
+}
+
 impl GermanLexicon {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn is_loaded(&self) -> bool {
-        !self.words.is_empty()
+        !self.entries.is_empty()
     }
 
-    /// Load the lexicon's lines (later lines win).
+    /// Room for `bytes` more of the lexicon's text, before it comes in pieces: grown piece by
+    /// piece, the text was copied as it doubled, and the page's memory keeps its high-water mark.
+    pub fn reserve(&mut self, bytes: usize) {
+        self.text.reserve_exact(bytes);
+    }
+
+    /// Add lines of the lexicon: all of it at once, or in pieces that end at a line's end.
     pub fn load(&mut self, text: &str) {
-        for line in text.lines() {
-            let mut f = line.split('\t');
-            let (w, syl, h) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
-            if let Some(k) = w.strip_prefix('@') {
-                self.parts.insert(k.to_string(), syl.to_string());
-                continue;
-            }
-            if h.contains('=') {
-                let parts: Vec<&str> = constituents(h).collect();
-                for (i, p) in parts.iter().enumerate() {
-                    let k = key(p);
-                    let n = k.chars().count();
-                    if n < MIN_PART {
-                        continue;
-                    }
-                    self.longest_part = self.longest_part.max(n);
-                    let m = if i + 1 < parts.len() { &mut self.modifiers } else { &mut self.heads };
-                    let e = m.entry(k).or_default();
-                    if e.count == 0 {
-                        e.hyph = p.to_string();
-                    }
-                    e.count += 1;
+        let mut at = self.text.len();
+        self.text.push_str(text);
+        if !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        let text = &self.text;
+        while at < text.len() {
+            let line = line_at(text, at as u32);
+            let off = at as u32;
+            at += line.len() + 1;
+            match line.chars().next() {
+                None => {}
+                Some('@') => self.parts.push(off),
+                Some(c @ ('<' | '>')) => {
+                    self.longest_part = self.longest_part.max(fields(line).0.chars().count());
+                    if c == '<' { &mut self.modifiers } else { &mut self.heads }.push(off);
                 }
-            }
-            if h.contains('=') {
-                self.longest_compound = self.longest_compound.max(key(h).chars().count());
-            }
-            if w.is_empty() {
-                if !h.is_empty() {
-                    self.compounds.insert(key(h), h.to_string());
+                Some('#') => {
+                    if let Some(n) = line.strip_prefix("#longest_compound\t") {
+                        self.longest_compound = n.trim().parse().unwrap_or(0);
+                    }
                 }
-            } else {
-                self.words.insert(w.to_string(), (syl.to_string(), h.to_string()));
+                Some(_) => self.entries.push(off),
             }
         }
+        // the build writes each kind sorted; sort only what isn't
+        for index in [&mut self.entries, &mut self.parts, &mut self.modifiers, &mut self.heads] {
+            if !index.is_sorted_by_key(|&o| key_at(text, o)) {
+                index.sort_by(|&a, &b| key_at(text, a).cmp(key_at(text, b)));
+            }
+        }
+    }
+
+    /// The line of `k` in one kind's index.
+    fn find<'a>(&'a self, index: &[u32], k: &str) -> Option<(&'a str, &'a str)> {
+        let i = index.binary_search_by(|&o| key_at(&self.text, o).cmp(k)).ok()?;
+        let (_, b, c) = fields(line_at(&self.text, index[i]));
+        Some((b, c))
     }
 
     /// A word (as typed: capitals, `ß`) → its reading, or None when the lexicon can't read it.
@@ -125,13 +150,22 @@ impl GermanLexicon {
         if k.is_empty() {
             return None;
         }
-        if let Some((syl, h)) = self.words.get(&k) {
-            return Some(reading(syl.split('.').map(str::to_string).collect(), h));
+        match self.find(&self.entries, &k) {
+            Some((syl, h)) if !syl.is_empty() => Some(reading(syl.split('.').map(str::to_string).collect(), h)),
+            Some((_, h)) => Some(reading(self.compose(h)?, h)),
+            None => self.read_split(&k),
         }
-        let h = match self.compounds.get(&k) {
-            Some(h) => h.clone(),
-            None => self.split(&k)?.join("="),
-        };
+    }
+
+    /// What [`read`](Self::read) gives a word once its own line is gone: the splitter's reading, or
+    /// None (the rules'). The build drops the lines this reads as well (`tools/prune-german-dict.ts`).
+    pub fn read_without_entry(&self, word: &str) -> Option<Reading> {
+        let k = key(word);
+        if k.is_empty() { None } else { self.read_split(&k) }
+    }
+
+    fn read_split(&self, k: &str) -> Option<Reading> {
+        let h = self.split(k)?.join("=");
         Some(reading(self.compose(&h)?, &h))
     }
 
@@ -140,12 +174,20 @@ impl GermanLexicon {
         let mut out = Vec::new();
         for (i, part) in constituents(h).enumerate() {
             let k = key(part);
-            let syl = self.parts.get(&k).or_else(|| self.words.get(&k).map(|(s, _)| s))?;
+            let syl = match self.find(&self.parts, &k) {
+                Some((syl, _)) => syl,
+                None => self.find(&self.entries, &k).map(|(syl, _)| syl).filter(|s| !s.is_empty())?,
+            };
             for s in syl.split('.') {
                 out.push(if i == 0 { s.to_string() } else { s.replace('ˈ', "ˌ") });
             }
         }
         Some(out)
+    }
+
+    /// A constituent of the splitter: its hyphenation and count.
+    fn constituent(&self, index: &[u32], k: &str) -> Option<(&str, u32)> {
+        self.find(index, k).map(|(n, h)| (h, n.parse().unwrap_or(1)))
     }
 
     /// A word the lexicon lacks → the hyphenations of the constituents it is made of, or None
@@ -163,14 +205,14 @@ impl GermanLexicon {
         for i in (0..=n - MIN_PART).rev() {
             let mut b: Option<(Vec<&str>, f64)> = None;
             if n - i <= longest
-                && let Some(h) = self.heads.get(&sub(i, n))
+                && let Some((h, count)) = self.constituent(&self.heads, &sub(i, n))
             {
-                b = Some((vec![h.hyph.as_str()], math::ln(h.count as f64)));
+                b = Some((vec![h], math::ln(count as f64)));
             }
             for j in i + MIN_PART..=n.saturating_sub(MIN_PART).min(i + longest) {
-                let (Some(m), Some((rest, score))) = (self.modifiers.get(&sub(i, j)), &best[j]) else { continue };
-                let parts: Vec<&str> = std::iter::once(m.hyph.as_str()).chain(rest.iter().copied()).collect();
-                let score = math::ln(m.count as f64) + score;
+                let (Some((m, count)), Some((rest, score))) = (self.constituent(&self.modifiers, &sub(i, j)), &best[j]) else { continue };
+                let parts: Vec<&str> = std::iter::once(m).chain(rest.iter().copied()).collect();
+                let score = math::ln(count as f64) + score;
                 let better = match &b {
                     None => true,
                     Some((bp, bs)) => parts.len() < bp.len() || (parts.len() == bp.len() && score > *bs),
@@ -214,9 +256,11 @@ mod tests {
     use super::*;
 
     const LEX: &str = "haus\tˈhaʊs\tHaus\ntür\tˈtyːɐ̯\tTür\nhaustür\tˈhaʊs.ˌtyːɐ̯\tHaus=tür\n\
-        straße\tˈʃtʁaː.sə\tStra-ße\nstrasse\tˈʃtʁaː.sə\tStra-ße\nbahn\tˈbaːn\tBahn\n\
-        \t\tStra-ßen=bahn\n@strassen\tˈʃtʁaː.sən\tStra-ßen\nfeld\tˈfɛlt\tFeld\n\
-        sonnen\tˈzɔ.nən\tson-nen\nblumen\tˈbluː.mən\tBlu-men\n\t\tSon-nen=blu-men=feld\n";
+        strasse\tˈʃtʁaː.sə\tStra-ße\nbahn\tˈbaːn\tBahn\n\
+        strassenbahn\t\tStra-ßen=bahn\n@strassen\tˈʃtʁaː.sən\tStra-ßen\nfeld\tˈfɛlt\tFeld\n\
+        sonnen\tˈzɔ.nən\tson-nen\nblumen\tˈbluː.mən\tBlu-men\nsonnenblumenfeld\t\tSon-nen=blu-men=feld\n\
+        <haus\t1\tHaus\n<strassen\t1\tStra-ßen\n<sonnen\t1\tSon-nen\n<blumen\t1\tblu-men\n\
+        >tür\t1\ttür\n>bahn\t1\tbahn\n>feld\t1\tfeld\n#longest_compound\t16\n";
 
     fn lex() -> GermanLexicon {
         let mut l = GermanLexicon::new();
@@ -246,6 +290,26 @@ mod tests {
         assert!(r.is_none(), "{r:?}");
         let r = lex().read("Sonnenfeld").unwrap();
         assert_eq!(r.syllables, ["ˈzɔ", "nən", "ˌfɛlt"]);
+    }
+
+    #[test]
+    fn it_loads_in_pieces_and_in_any_order() {
+        // the page sends the text in pieces that end at a line's end; the index sorts what isn't
+        let mut l = GermanLexicon::new();
+        let lines: Vec<&str> = LEX.lines().collect();
+        for chunk in lines.rchunks(3) {
+            l.load(&chunk.join("\n"));
+        }
+        assert_eq!(l.read("Straßenbahn"), lex().read("Straßenbahn"));
+        assert_eq!(l.read("Sonnenfeld"), lex().read("Sonnenfeld"));
+        assert_eq!(l.read("Haus").unwrap().syllables, ["ˈhaʊs"]);
+    }
+
+    #[test]
+    fn without_its_own_line_a_word_is_split_or_left_to_the_rules() {
+        // what the build's pruning compares: a compound the splitter rebuilds needs no line
+        assert_eq!(lex().read_without_entry("Haustür").unwrap().syllables, ["ˈhaʊs", "ˌtyːɐ̯"]);
+        assert_eq!(lex().read_without_entry("Bahn"), None);
     }
 
     #[test]

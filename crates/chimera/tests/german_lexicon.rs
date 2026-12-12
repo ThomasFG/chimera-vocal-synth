@@ -1,7 +1,8 @@
 //! German through its lexicon (`public/data/german.txt.gz`): words the spelling rules misread, the
 //! stress the build gives, compounds composed and split, the rules for what the lexicon can't read,
 //! and the sung syllables. `tests/german.rs` tests the rules alone (the page's German until the
-//! lexicon loads).
+//! lexicon loads). The lexicon lists only what the splitter and the rules don't read as well
+//! (`tools/prune-german-dict.ts`), so a word here may be read by either.
 use chimera::phonetics::german::{word, word_with};
 use chimera::phonetics::german_lexicon::GermanLexicon;
 use chimera::phonetics::mandarin::MandarinLexicon;
@@ -65,14 +66,16 @@ fn it_reads_what_the_spelling_does_not_tell() {
 
 #[test]
 fn stressed_prefixoids_and_a_schwa_penult() {
-    // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< super< take it; past a schwa penult
-    // it goes back (2817387 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
-    assert_eq!(syl("Rückseite"), "ˈʁʏk.saɪ.tə");
+    // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< super< take it; past a schwa
+    // penult it goes back (2817387 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
     assert_eq!(syl("Hochhaus"), "ˈhoːx.haʊs");
-    assert_eq!(syl("Tiefland"), "ˈtiːf.lant");
     assert_eq!(syl("Supermarkt"), "ˈzuː.pɐ.maʁkt"); // was zuː.pɐ.ˈmaʁkt
-    assert_eq!(syl("Schilderung"), "ˈʃɪl.də.ʁʊŋ");
-    assert_eq!(syl("wackelig"), "ˈva.kə.lɪç");
+    // these the rules read as well, so the lexicon no longer lists them
+    assert_eq!(syl("Rückseite"), "");
+    assert_eq!(w("Rückseite"), "ʁˈykzaɪtə"); // Wiktionary ˈʁʏkˌzaɪ̯tə; MFA had [s]
+    assert_eq!(w("Tiefland"), "tˈiːflant");
+    assert_eq!(w("Schilderung"), "ʃˈɪldəʁʊŋ");
+    assert_eq!(w("wackelig"), "vˈakəlɪç");
 }
 
 #[test]
@@ -95,7 +98,7 @@ fn function_words_lean_and_vowel_initial_words_start_with_a_glottal_stop() {
     // as the rules say them: no pitch accent on a function word, no [ʔ] before it
     assert_eq!(w("und"), "ʊnt");
     assert_eq!(w("euch"), "ɔɪç");
-    assert_eq!(w("Auto"), "ʔˈaʊtoː");
+    assert_eq!(w("Auto"), "ʔˈaʊtɔ"); // by rule: Wiktionary ˈaʊ̯to
 }
 
 #[test]
@@ -123,11 +126,12 @@ fn sung_syllables_carry_the_wortliste_spelling() {
 
 #[test]
 fn where_mfa_and_the_rules_disagree() {
-    // MFA's sounds, kept as they are (docs/german.md): the rules have the standard form here
-    assert_eq!(w("gib"), "gˈɪp"); // Wiktionary ɡiːp, the rules gˈiːp
-    assert_eq!(w("König"), "kˈøːnɪk"); // Wiktionary ˈkøːnɪç and ˈkøːnɪk, the rules kˈøːnɪç
+    // where the rules come as close to Wiktionary as MFA, or closer, the build drops MFA's line:
+    // its colloquial or wrong forms go with it
+    assert_eq!(w("gib"), "gˈiːp"); // Wiktionary ɡiːp; MFA gɪp
+    assert_eq!(w("König"), "kˈøːnɪç"); // Wiktionary ˈkøːnɪç and ˈkøːnɪk; MFA køːnɪk
+    assert_eq!(w("Sport"), "ʃpˈɔʁt"); // Wiktionary ʃpɔʁt; MFA ʃpɔɐ̯t
     // vocalised r after a short vowel, and unstressed tense vowels: conventions, not errors
-    assert_eq!(w("Sport"), "ʃpˈɔɐt"); // ʃpɔʁt
     assert_eq!(w("studieren"), "ʃtʊdˈiːʁən"); // ʃtuˈdiːʁən
 }
 
@@ -135,7 +139,7 @@ fn where_mfa_and_the_rules_disagree() {
 fn syllables_the_supervisor_corrected() {
     // a native speaker's review of 100 words (2026-12-11): the division at the compound's joint
     assert_eq!(syl("Ballettausbildung"), "ˈba.lɛt.ˌaʊs.bɪl.dʊŋ");
-    assert_eq!(syl("Webanwendung"), "ˈveːb.ˌan.vɛn.dʊŋ");
+    assert_eq!(syl("Webanwendung"), "ˈvɛp.ˌan.vɛn.dʊŋ"); // split: Web=an<wen-dung
     assert_eq!(syl("Thermenanlage"), "ˈtɛʁ.mən.ˌan.laː.gə");
     assert_eq!(syl("Machtübernahmemaschinen"), "ˈmaxt.ˌyː.bɐ.naː.mə.ma.ˌʃiː.nən");
     // and a glide is no syllable of its own
@@ -165,3 +169,4 @@ fn a_long_paste_is_read_in_linear_time() {
     sung(&"sonnenblumenfeld".repeat(5_000));
     assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
 }
+
