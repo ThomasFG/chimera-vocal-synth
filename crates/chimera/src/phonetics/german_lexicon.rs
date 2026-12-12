@@ -99,7 +99,7 @@ impl GermanLexicon {
     /// Room for `bytes` more of the lexicon's text, before it comes in pieces: grown piece by
     /// piece, the text was copied as it doubled, and the page's memory keeps its high-water mark.
     pub fn reserve(&mut self, bytes: usize) {
-        self.text.reserve_exact(bytes);
+        self.text.reserve_exact(bytes + 1); // and the newline `load` may add
     }
 
     /// Add lines of the lexicon: all of it at once, or in pieces that end at a line's end.

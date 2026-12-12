@@ -69,7 +69,10 @@ fn stressed_prefixoids_and_a_schwa_penult() {
     // the build's stress (tools/lib/de-stress.ts): hoch< rück< tief< super< take it; past a schwa
     // penult it goes back (2817387 fixed both: Rückseite was rückSEIte, Schilderung schildeRUNG)
     assert_eq!(syl("Hochhaus"), "ˈhoːx.haʊs");
+    assert_eq!(syl("Hochburg"), "ˈhoːx.bʊk");
     assert_eq!(syl("Supermarkt"), "ˈzuː.pɐ.maʁkt"); // was zuː.pɐ.ˈmaʁkt
+    assert_eq!(syl("Besserung"), "ˈbɛ.sə.ʁʊŋ");
+    assert_eq!(syl("Federung"), "ˈfeː.də.ʁʊŋ");
     // these the rules read as well, so the lexicon no longer lists them
     assert_eq!(syl("Rückseite"), "");
     assert_eq!(w("Rückseite"), "ʁˈykzaɪtə"); // Wiktionary ˈʁʏkˌzaɪ̯tə; MFA had [s]

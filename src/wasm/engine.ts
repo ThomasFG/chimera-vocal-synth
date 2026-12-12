@@ -152,15 +152,15 @@ export class MandarinLexicon {
   }
 }
 
-/**
- * The German front end's lexicon (sounds, syllables and stress of words and compounds; 1.8 MB),
- * fetched once when German is chosen. Until it loads, German reads by its spelling rules. It goes
- * to the engine in pieces of whole lines: one 6 MB string was copied three times on the way in
- * (JSON, its parse, the argument), and wasm memory never shrinks back.
- */
 /** The German lexicon's pieces, in characters (whole lines). */
 const PIECE = 1 << 19;
 
+/**
+ * The German front end's lexicon (sounds, syllables and stress of words and compounds; 1.8 MB),
+ * fetched once when German is chosen. Until it loads, German reads by its spelling rules. It goes
+ * to the engine in pieces of whole lines: sent at once, the 10 MB string it was then was copied
+ * three times on the way in (JSON, its parse, the argument), and wasm memory never shrinks back.
+ */
 export class GermanLexicon {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
@@ -172,8 +172,9 @@ export class GermanLexicon {
   load(url = "/data/german.txt.gz"): Promise<void> {
     if (this.isLoaded) return Promise.resolve();
     if (this.loading) return this.loading;
-    this.loading = fetchGzText(url).then(
-      (text) => {
+    this.loading = fetchGzText(url)
+      .then((text) => {
+        // the first piece carries the size: the engine starts the lexicon afresh and reserves it
         const size = new TextEncoder().encode(text).length;
         for (let at = 0; at < text.length; ) {
           const end = text.indexOf("\n", at + PIECE);
@@ -182,12 +183,11 @@ export class GermanLexicon {
           at = next;
         }
         this.isLoaded = true;
-      },
-      (e) => {
-        this.loading = null;
+      })
+      .catch((e) => {
+        this.loading = null; // allow a retry, which starts the lexicon afresh
         throw e;
-      },
-    );
+      });
     return this.loading;
   }
 }

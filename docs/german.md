@@ -32,7 +32,8 @@ grapheme rules plus a short list of frequent words ([What the rules do](#what-th
 It lists only what the other two don't read as well: of the 316,753 words and compounds the build
 makes, 183,364 go (see "Building it"), so `public/data/german.txt.gz` is 1.8 MB and 179,526
 lines. A compound's first constituent carries the primary stress, the others a secondary one. In
-Sing, each syllable shows the spelling the wortliste gives it (`Stra-ßen-bahn`).
+Sing, each syllable of a listed or split word shows the spelling the wortliste gives it
+(`Stra-ßen-bahn`); a word the rules read shows their division of it.
 
 **In the page** it is fetched when German is chosen, and sent to the engine in pieces of whole
 lines. The engine keeps the text as it came, one block, with a sorted index of line offsets per

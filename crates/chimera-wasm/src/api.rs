@@ -138,9 +138,11 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             Ok(json!(true))
         }
         // the German lexicon, all at once or in pieces of whole lines (each call adds to it); `size`,
-        // with the first piece: the whole text's bytes
+        // with the first piece: the whole text's bytes, and the lexicon starts afresh (a retry after
+        // a failed load doesn't add it twice)
         "deLoad" => {
             if let Some(n) = arg::<Option<usize>>(req, "size")? {
+                st.german = GermanLexicon::new();
                 st.german.reserve(n);
             }
             st.german.load(&arg::<String>(req, "text")?);
