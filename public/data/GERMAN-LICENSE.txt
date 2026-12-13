@@ -1,5 +1,7 @@
 public/data/german.txt.gz is built by tools/build-german-dict.ts and tools/prune-german-dict.ts
-from two sources:
+from two sources. It is not under the repository's MIT license: as material adapted from the MFA
+dictionary it is distributed under CC BY 4.0, and the wortliste's MIT notice below applies to the
+parts taken from it.
 
 1. German MFA dictionary v3.0.0, by Michael McAuliffe and Morgan Sonderegger (2024), Montreal
    Forced Aligner, https://mfa-models.readthedocs.io/

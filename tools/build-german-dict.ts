@@ -18,7 +18,7 @@
  *
  * Sources, nothing invented: the build picks, maps and divides what they say.
  * - Sounds: the German MFA pronunciation dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY 4.0;
- *   public/data/GERMAN-MFA-LICENSE.txt), its most probable variant per word. Its known reductions
+ *   public/data/GERMAN-LICENSE.txt), its most probable variant per word. Its known reductions
  *   and errors stay (see docs/german.md); MFA's allophone symbols become the inventory's phonemes
  *   (`PHONE`).
  * - Syllables and morphology: the Trennmuster wortliste (MIT, repo.or.cz/wortliste.git), in its

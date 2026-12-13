@@ -111,7 +111,11 @@ ends in `s` before one starting with `sch` takes [ʃ] from the compounds it is c
    splitter's counts stay as step 1 made them. It then checks with the runtime that every word
    reads as decided (and 68,876 words no line lists as before), or writes nothing.
 
-Rerun step 2 when the spelling rules change: what they read as well changes with them. Then
+Step 2 depends on the Wiktionary extract, which kaikki.org serves only in its latest version: the
+shipped file was reduced with the extract of 2026-12-11 (its SHA-256 begins `94abaaaa6589528f`; the
+cached file's name gives both), and a later extract will drop slightly different lines. Step 1 is
+reproducible; step 2 is reproducible only with that extract. Rerun step 2 when the spelling rules
+change: what they read as well changes with them. Then
 `bun tools/eval-german-wiktionary.ts --candidate target/german/shipped.candidate.tsv` for the
 numbers above.
 
